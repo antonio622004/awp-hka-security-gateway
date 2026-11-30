@@ -42,11 +42,14 @@ Rechner: make vm-check, make vm-images ─► build/hka-vm-images.tar.gz ┐
 
 /srv/portal/
 ├── manifests/  status/  registry/          Portal-Daten (wie bisher, gehören der UID des Portal-Images)
+├── backup/                                 status.json (root, 0644) + requests/ (UID des Portals): Monitor, HKA-85
 └── gateway/
     ├── roles.yml                           Kopie von dev/roles.yml (IdP-Claims -> Rollen)
     └── secrets/  (0700, Dateien 0444)      oidc-client-secret, signing-key.pem, registry-service-token,
                                             bwsync-credentials.key
 /etc/portal/deploy.env, /usr/local/sbin/portal-deploy     Apps registrieren (extras/compose/vm/deploy/README.md)
+/etc/portal/backup.env, /usr/local/sbin/hka-app-backup    Datensicherung der App-Volumes (Abschnitt 8)
+/srv/backup/apps/                                         Archive der Sicherung (root, 0700), NICHT im Portal eingehängt
 /etc/nginx/sites-available/portal                         = extras/compose/vm/nginx-portal.conf
 ```
 
@@ -196,6 +199,33 @@ sudo portal-deploy list                                               # Apps mit
 Im Browser (privates Fenster): `https://iwi-hean-05.hs-karlsruhe.de/` → Anmeldeseite im Portal-Look → Portal ohne
 Banner „Entwicklungsmodus“ → App im Menü → Abmelden ohne Zwischenseite. Keycloak-Konsole nur per Tunnel:
 `ssh -L 8180:127.0.0.1:8180 sadmin@iwi-hean-05.hs-karlsruhe.de`, dann http://localhost:8180/auth/admin/.
+
+## 8. Datensicherung der App-Volumes (HKA-85)
+
+Jede Nacht um 02:30 Uhr sichert `hka-app-backup` die Volumes `app-<slug>-data` und `app-<slug>_<name>` nach
+`/srv/backup/apps` (SQLite konsistent mit Backup-API und `PRAGMA integrity_check`). Keycloak, Redis, Registry und
+`hka-adapter-data` werden nicht gesichert. Einrichten, Befehle und Wiederherstellen stehen im Portal-Repository unter
+`extras/compose/vm/backup/README.md`.
+
+Das Portal zeigt den Stand unter `/_portal/status` und kann dort Sicherungen anfordern („Jetzt sichern“). Dafür hängt
+`vm/compose.yml` den Ordner `PORTAL_BACKUP_SOURCE` (`/srv/portal/backup`) ein. Vor dem ersten `up` anlegen, sonst legt
+Docker ihn als root an und „Jetzt sichern“ fehlt:
+
+```bash
+sudo install -d -m 0755 -o root -g root /srv/portal/backup
+sudo install -d -m 0770 -o 65532 -g root /srv/portal/backup/requests
+```
+
+Prüfen:
+
+```bash
+systemctl list-timers hka-app-backup.timer
+sudo hka-app-backup status
+sudo hka-app-backup verify && sudo hka-app-backup check-secrets
+```
+
+Den Verlauf des Monitors (Verfügbarkeit, Antwortzeiten, Ereignisse) schreibt das Portal nach
+`/srv/portal/status/monitor.db` (`registry.history_db`); er übersteht Neustarts und wird nach 30 Tagen gelöscht.
 
 ## Zurück zum alten Stand
 
