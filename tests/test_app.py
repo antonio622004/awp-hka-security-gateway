@@ -531,3 +531,87 @@ def test_logout_without_session_redirects_home_and_clears_cookie(env):
     response = client.post("/logout")
     assert response.status_code == 303 and response.headers["location"] == "/"
     assert "set-cookie" not in response.headers
+
+
+@pytest.fixture
+def status_routed(env, tmp_path):
+    """Gateway mit App- und Portal-Weiterleitung, für die Statusseite der Apps (HKA-85).
+
+    Das Ersatz-Portal entscheidet wie das echte: App-Seiten nach der Rolle der App (student), die Statusseite
+    (purpose=status) nur für platform-admin.
+    """
+    from gateway.config import AppsConfig
+    from gateway.registry_client import RegistryClient
+    client, _app, cfg, redis, _state, now = env
+    login(env)
+    sid = client.cookies[cfg.cookie_name]
+    secret = tmp_path / 'service-token'
+    secret.write_text('s' * 43)
+    cfg = replace(cfg, apps=AppsConfig('http://{slug}.apps.test:8080'), portal_upstream='http://portal:8000',
+                  registry_url='http://portal:8000', registry_token_file=secret, demo_enabled=False)
+    to_app, to_portal, decisions = [], [], []
+
+    def registry_response(request):
+        claims = app.state.assertions.keys.verify(request.headers['x-portal-assertion'], cfg.portal_audience)
+        purpose = request.url.params.get('purpose')
+        decisions.append(purpose)
+        needed = 'platform-admin' if purpose == 'status' else 'student'
+        if needed not in claims['roles']:
+            return httpx.Response(403, json={'slug': 'noten', 'allowed': False, 'reason': 'forbidden'})
+        adapters = [] if purpose == 'status' else ['noten:read']
+        return httpx.Response(200, json={'slug': 'noten', 'allowed': True, 'adapters': adapters})
+
+    def portal(request):
+        to_portal.append(request)
+        return httpx.Response(403, html='<h1>Kein Zugriff</h1>')
+
+    def upstream(request):
+        to_app.append(request)
+        return httpx.Response(200, json={'app': 'noten', 'tag': 'test-20261130-1635'})
+
+    registry = RegistryClient('http://portal:8000', secret, transport=httpx.MockTransport(registry_response))
+    app = create_app(cfg, redis_client=redis, oidc_client=object(), registry_client=registry,
+                     app_transport=httpx.MockTransport(upstream), portal_transport=httpx.MockTransport(portal),
+                     clock=lambda: now[0])
+
+    def set_roles(*roles):
+        redis.hset(PREFIX + 'sess:' + sid, 'roles', json.dumps(sorted(roles)))
+
+    try:
+        with TestClient(app, base_url=cfg.public_url, follow_redirects=False) as browser:
+            browser.cookies.set(cfg.cookie_name, sid)
+            yield browser, app, cfg, to_app, to_portal, set_roles, decisions
+    finally:
+        registry.close()
+
+
+@pytest.mark.parametrize('path', ['/apps/noten/status', '/apps/noten/status/'])
+def test_hka85_app_status_page_only_for_platform_admin(status_routed, path):
+    client, app, cfg, to_app, to_portal, set_roles, decisions = status_routed
+    set_roles('student')                                  # darf die App, aber nicht die Statusseite
+    response = client.get(path)
+    assert response.status_code == 403 and 'Kein Zugriff' in response.text
+    assert decisions == ['status'] and to_app == []       # das Portal entscheidet, die App sieht nichts
+    [error] = to_portal
+    assert error.method == 'GET' and error.url.path == '/_portal/error/403' and error.url.query == b''
+    claims = app.state.assertions.keys.verify(error.headers['x-portal-assertion'], cfg.portal_audience)
+    assert claims['sub'] == 'subject-1'                   # Fehlerseite im Rahmen, mit Anmeldung
+
+
+def test_hka85_admin_sees_status_page_even_without_the_app_role(status_routed):
+    client, app, _cfg, to_app, _to_portal, set_roles, decisions = status_routed
+    set_roles('platform-admin')                           # keine Rolle der App (student)
+    response = client.get('/apps/noten/status')
+    assert response.status_code == 200 and response.json()['tag'] == 'test-20261130-1635'
+    claims = app.state.assertions.keys.verify(to_app[0].headers['x-portal-assertion'], 'noten')
+    assert claims['scp'] == []                            # Statusseite ohne Adapter-Rechte
+    assert client.get('/apps/noten/').status_code == 403  # die App selbst bleibt zu
+    assert decisions == ['status', None] and len(to_app) == 1
+
+
+def test_hka85_other_app_pages_stay_open_for_app_users(status_routed):
+    client, _app, _cfg, to_app, to_portal, set_roles, decisions = status_routed
+    set_roles('student')
+    for path in ('/apps/noten/', '/apps/noten/status-report', '/apps/noten/x/status'):
+        assert client.get(path).status_code == 200
+    assert len(to_app) == 3 and to_portal == [] and decisions == [None, None, None]
