@@ -38,6 +38,8 @@ from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
 
 log = logging.getLogger("gateway.access")
+#: Rolle, die die Statusseite einer App (``/apps/<slug>/status``, HKA-71) sehen darf (HKA-85).
+STATUS_PAGE_ROLE = "platform-admin"
 
 
 def valid_id(value: str) -> bool:
@@ -204,6 +206,11 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             return session, registry.authorize(slug, assertions.mint(session))
 
         session, descriptor = await run_in_threadpool(authorize)
+        if path.rstrip("/") == "status" and not session.has_role(STATUS_PAGE_ROLE):
+            # Statusseite der App (HKA-71): Tag, Bauzeit, Commit nur für den Betrieb (HKA-85). Alle anderen sehen die
+            # 403-Seite des Portals, wie bei jeder anderen verbotenen Seite.
+            log.info(json.dumps({"event": "app_status_denied", "request_id": request.state.request_id, "slug": slug}))
+            return await portal_error_page(request, session, 403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(request):
             raise ForbiddenError(slug)
         assertion = await run_in_threadpool(assertions.mint_app, session, descriptor)
@@ -354,6 +361,26 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                                httponly=True, samesite="lax")
         return response
 
+
+    async def portal_error_page(request: Request, session, status: int):
+        """Fehlerseite des Portals (im Seitenrahmen, mit Anmeldung) statt einer JSON-Antwort zeigen.
+
+        :param request: Anfrage der Person; Pfad, Methode und Body werden nicht weitergegeben
+        :param session: Session der Person
+        :param status: HTTP-Status, 400–599
+        :return: Antwort des Portals mit diesem Status
+        """
+        if portal_proxy is None:
+            return problem(request, status, "Forbidden")
+        path = f"/_portal/error/{status}"
+        scope = dict(request.scope, method="GET", path=path, raw_path=path.encode("ascii"), query_string=b"")
+
+        async def no_body():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        token = await run_in_threadpool(assertions.mint, session)
+        request.state.portal_forwarded = True
+        return await portal_proxy.forward(Request(scope, no_body), "portal", token)
 
     async def forward_portal(request: Request):
         path = request.url.path
