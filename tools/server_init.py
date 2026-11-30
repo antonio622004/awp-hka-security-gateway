@@ -6,7 +6,7 @@
    oidc-client-secret (Secret des Clients "portal" aus keycloak/hka-realm.json).
 2. server/.env aus server/.env.example mit absoluten Pfaden und zufälligem Keycloak-Admin-Passwort,
    nur wenn server/.env fehlt.
-3. Datenordner des Portals ../awp-hka-intranet-portal/.local/portal/{manifests,status,registry}; unter Linux
+3. Datenordner des Portals ../awp-hka-intranet-portal/.local/portal/{manifests,status,registry,backup}; unter Linux
    gehören sie danach UID 10001 (Benutzer im Portal-Container), per Hilfscontainer, ohne sudo und ohne 0777.
 
 Es werden keine Secret-Inhalte ausgegeben.
@@ -36,7 +36,7 @@ ENV_EXAMPLE = SERVER / ".env.example"
 REALM = ROOT / "keycloak" / "hka-realm.json"
 PORTAL = ROOT.parent / "awp-hka-intranet-portal"
 PORTAL_DATA = PORTAL / ".local" / "portal"
-PORTAL_SUBDIRS = ("manifests", "status", "registry")
+PORTAL_SUBDIRS = ("manifests", "status", "registry", "backup", "backup/requests")  # backup: Monitor (HKA-85)
 CONTAINER_UID = 10001
 HELPER_IMAGE = "redis:8-alpine"  # wird für den Stack ohnehin gebraucht; hat chown
 
