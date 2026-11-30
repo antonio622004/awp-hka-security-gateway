@@ -26,11 +26,21 @@ class RegistryClient:
         self._url = url.rstrip("/")
         self._http = httpx.Client(timeout=2.0, follow_redirects=False, trust_env=False, transport=transport)
 
-    def authorize(self, slug: str, assertion: str) -> AppAccess:
+    def authorize(self, slug: str, assertion: str, *, purpose: str | None = None) -> AppAccess:
+        """Entscheidung des Portals, ob die Person die App aufrufen darf.
+
+        :param slug: Slug der App
+        :param assertion: Portal-Assertion der Person
+        :param purpose: ``status`` für die Statusseite der App (nur platform-admin, HKA-85), sonst ``None``
+        :return: Zugriff mit den Adapter-Rechten
+        """
         from .exceptions import ForbiddenError, NotFoundError, UnavailableError
         if re.fullmatch(r"[a-z][a-z0-9-]{2,30}", slug) is None:
             raise NotFoundError(slug)
-        request = httpx.Request("POST", f"{self._url}/internal/apps/{slug}/authorize",
+        if purpose not in (None, "status"):
+            raise ValueError(purpose)
+        query = "?purpose=status" if purpose == "status" else ""
+        request = httpx.Request("POST", f"{self._url}/internal/apps/{slug}/authorize{query}",
                                 headers={"Authorization": "Bearer " + self._token,
                                          "X-Portal-Assertion": assertion, "Accept": "application/json"})
         try:

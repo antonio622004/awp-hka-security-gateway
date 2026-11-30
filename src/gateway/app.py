@@ -38,8 +38,6 @@ from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
 
 log = logging.getLogger("gateway.access")
-#: Rolle, die die Statusseite einer App (``/apps/<slug>/status``, HKA-71) sehen darf (HKA-85).
-STATUS_PAGE_ROLE = "platform-admin"
 
 
 def valid_id(value: str) -> bool:
@@ -197,18 +195,28 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         if registry is None or proxy is None:
             raise HTTPException(503, "App routing is not configured")
 
+        # Statusseite der App (HKA-71): Tag, Bauzeit, Commit sind für den Betrieb (HKA-85). Das Portal entscheidet mit
+        # dem Zweck "status" (nur platform-admin, unabhängig von den Rollen der App); alle anderen sehen die 403-Seite
+        # des Portals statt einer JSON-Antwort.
+        status_page = path.rstrip("/") == "status"
+        denied = []
+
         def authorize():
             # Synchronous Redis + registry HTTP calls must stay off the event loop.
             sid = request.cookies.get(settings.cookie_name)
             session = sessions.get(sid) if sid and valid_id(sid) else None
             if session is None:
                 raise LoginRequiredError
-            return session, registry.authorize(slug, assertions.mint(session))
+            if not status_page:
+                return session, registry.authorize(slug, assertions.mint(session))
+            try:
+                return session, registry.authorize(slug, assertions.mint(session), purpose="status")
+            except ForbiddenError:
+                denied.append(True)
+                return session, None
 
         session, descriptor = await run_in_threadpool(authorize)
-        if path.rstrip("/") == "status" and not session.has_role(STATUS_PAGE_ROLE):
-            # Statusseite der App (HKA-71): Tag, Bauzeit, Commit nur für den Betrieb (HKA-85). Alle anderen sehen die
-            # 403-Seite des Portals, wie bei jeder anderen verbotenen Seite.
+        if denied:
             log.info(json.dumps({"event": "app_status_denied", "request_id": request.state.request_id, "slug": slug}))
             return await portal_error_page(request, session, 403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(request):
