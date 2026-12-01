@@ -61,9 +61,13 @@ class KeycloakAdEnvironmentTests(unittest.TestCase):
         self.assertTrue(mount['read_only'])
 
     def test_placeholders_are_empty(self):
-        self.assertEqual((KEYCLOAK / 'ohne-ad/bind-password').read_bytes(), b'')
-        files = [p.name for p in (KEYCLOAK / 'ohne-ad/truststore').iterdir()]
-        self.assertEqual(files, ['.gitkeep'])
+        why = 'Platzhalter: hier nie echte Passwörter oder Zertifikate ablegen (Werte gehören in die .env/Dateien außerhalb)'
+        password = KEYCLOAK / 'ohne-ad/bind-password'
+        self.assertEqual(password.stat().st_size, 0, why)
+        truststore = KEYCLOAK / 'ohne-ad/truststore'
+        entries = sorted(p.relative_to(truststore).as_posix() for p in truststore.rglob('*'))
+        self.assertEqual(entries, ['.gitkeep'], why)  # auch keine Unterordner
+        self.assertEqual((truststore / '.gitkeep').stat().st_size, 0, why)
 
     def test_ad_values_come_from_env_and_files(self):
         require_stack(self)
