@@ -687,5 +687,14 @@
     "de",
     "en"
   ],
-  "defaultLocale": "de"
+  "defaultLocale": "de",
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 5,
+  "bruteForceStrategy": "MULTIPLE",
+  "waitIncrementSeconds": 900,
+  "maxFailureWaitSeconds": 1800,
+  "maxDeltaTimeSeconds": 43200,
+  "quickLoginCheckMilliSeconds": 1000,
+  "minimumQuickLoginWaitSeconds": 60
 }
