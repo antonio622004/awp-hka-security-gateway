@@ -10,7 +10,7 @@
         "subComponents": {},
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"eduPersonAffiliation\", \"displayName\": \"eduPersonAffiliation\", \"multivalued\": true, \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}, {\"name\": \"eduPersonEntitlement\", \"displayName\": \"eduPersonEntitlement\", \"multivalued\": true, \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}, {\"name\": \"hka_konto\", \"displayName\": \"hka_konto\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}, {\"name\": \"title\", \"displayName\": \"title\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}]}"
+            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}}, {\"name\": \"eduPersonEntitlement\", \"displayName\": \"eduPersonEntitlement\", \"multivalued\": true, \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}, {\"name\": \"hka_konto\", \"displayName\": \"hka_konto\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}, {\"name\": \"title\", \"displayName\": \"title\", \"validations\": {}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}}]}"
           ]
         }
       }
@@ -452,20 +452,6 @@
       },
       "protocolMappers": [
         {
-          "name": "eduPersonAffiliation",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "config": {
-            "user.attribute": "eduPersonAffiliation",
-            "claim.name": "eduPersonAffiliation",
-            "jsonType.label": "String",
-            "multivalued": "true",
-            "id.token.claim": "true",
-            "access.token.claim": "false",
-            "userinfo.token.claim": "false"
-          }
-        },
-        {
           "name": "eduPersonEntitlement",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper",
@@ -527,8 +513,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "student"
+        "hka_konto": [
+          "studenten"
+        ],
+        "title": [
+          "Student"
         ]
       }
     },
@@ -548,8 +537,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "student"
+        "hka_konto": [
+          "studenten"
+        ],
+        "title": [
+          "Student"
         ]
       }
     },
@@ -569,8 +561,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "student"
+        "hka_konto": [
+          "studenten"
+        ],
+        "title": [
+          "Student"
         ]
       }
     },
@@ -590,8 +585,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "faculty"
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Professor"
         ]
       }
     },
@@ -611,8 +609,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "employee"
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Mitarbeiter VT"
         ]
       }
     },
@@ -632,8 +633,11 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "employee"
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "akad. Mitarbeiterin"
         ],
         "eduPersonEntitlement": [
           "urn:hka:portal:maintainer"
@@ -655,11 +659,35 @@
         }
       ],
       "attributes": {
-        "eduPersonAffiliation": [
-          "employee"
+        "hka_konto": [
+          "mitarbeiter"
         ],
         "eduPersonEntitlement": [
           "urn:hka:portal:admin"
+        ]
+      }
+    },
+    {
+      "id": "90ba9e1f-1d3c-423b-966a-ecbf385ad782",
+      "username": "lehrbeauftragte",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Lena",
+      "lastName": "Lehrbeauftragte",
+      "email": "lehrbeauftragte@portal.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "lehrbeauftragte",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Lehrbeauftragte"
         ]
       }
     },
