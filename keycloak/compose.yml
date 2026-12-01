@@ -3,6 +3,14 @@
 # Der Browser erreicht Keycloak über 127.0.0.1:8180 (lokal direkt, auf der VM über nginx unter /auth).
 # KC_HOSTNAME legt den issuer fest, den der Browser sieht; KC_HOSTNAME_BACKCHANNEL_DYNAMIC liefert dem Gateway
 # Token- und JWKS-URLs unter keycloak:8080.
+#
+# Anbindung an das HKA-AD (HKA-LDAP), nur wenn AD_ENABLED=true; ohne AD-Werte läuft Keycloak wie bisher:
+# - AD_URL, AD_BASE_DN, AD_BIND_DN kommen aus der .env (nie ins Repository).
+# - Das Bind-Passwort ist eine Datei (AD_BIND_PASSWORD_SOURCE); Keycloak liest sie über den Datei-Tresor als
+#   ${vault.adbindpassword} (Dateiname im Tresor: <realm>_<schlüssel> = hka_adbindpassword).
+# - Die Root-CA des AD (HS-Root) liegt als PEM in einem Ordner (AD_TRUSTSTORE_SOURCE), den Keycloak über
+#   KC_TRUSTSTORE_PATHS lädt. Die Zertifikatsprüfung bleibt immer an.
+# Ohne Angaben greifen die leeren Platzhalter in keycloak/ohne-ad/.
 name: hka-keycloak
 
 services:
@@ -18,6 +26,23 @@ services:
       KC_HOSTNAME: ${KC_HOSTNAME:-http://localhost:8180}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_PROXY_HEADERS: xforwarded          # VM: nginx setzt X-Forwarded-*; lokal ohne Wirkung (nur Loopback)
+      AD_ENABLED: ${AD_ENABLED:-false}
+      AD_URL: ${AD_URL:-}
+      AD_BASE_DN: ${AD_BASE_DN:-}
+      AD_BIND_DN: ${AD_BIND_DN:-}
+      KC_VAULT: file
+      KC_VAULT_DIR: /run/secrets
+      KC_TRUSTSTORE_PATHS: /run/keycloak/truststore
+    secrets:
+      - source: ad_bind_password
+        target: hka_adbindpassword          # -> /run/secrets/hka_adbindpassword
+    volumes:
+      - type: bind                          # fehlt der Ordner, bricht der Start ab (kein leerer Ersatzordner)
+        source: ${AD_TRUSTSTORE_SOURCE:-./ohne-ad/truststore}
+        target: /run/keycloak/truststore
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:8180:8080"
     networks: [identity, keycloak-port]
@@ -29,3 +54,7 @@ networks:
   identity:
     internal: true              # nur Gateway <-> Keycloak
   keycloak-port: {}             # nur für den Hostport 8180 (an internen Netzen veröffentlicht Docker keine Ports)
+
+secrets:
+  ad_bind_password:
+    file: ${AD_BIND_PASSWORD_SOURCE:-./ohne-ad/bind-password}
