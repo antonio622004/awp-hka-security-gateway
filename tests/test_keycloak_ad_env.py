@@ -3,6 +3,7 @@
 Ohne AD-Werte muss Keycloak wie bisher starten (leere Platzhalter in keycloak/ohne-ad/). Echte AD-Werte stehen nie im
 Repository; die Zertifikatsprüfung wird nirgends abgeschaltet.
 """
+import json
 import re
 import unittest
 from pathlib import Path
@@ -104,6 +105,35 @@ class KeycloakAdEnvironmentTests(unittest.TestCase):
             self.assertIn(active.get('AD_ENABLED', 'false'), ('false',), path)
         self.assertTrue(re.search(r'^# AD_BIND_PASSWORD_SOURCE=/srv/portal/gateway/secrets/',
                                   (ROOT / 'vm/.env.example').read_text(), re.M))
+
+    def test_bind_name_with_backslash_needs_two_in_env(self):
+        """HKA-135: Keycloak setzt AD_BIND_DN in den rohen Realm-Text (JSON) ein. 'DOMÄNE\\\\name' (zwei Backslashes in
+        einfachen Anführungszeichen) ergibt nach dem Import DOMÄNE\\name. Ein einzelner Backslash macht das JSON kaputt
+        oder, vor n/t/r/b/f, still einen anderen Namen."""
+        require_stack(self)
+        realm = (KEYCLOAK / 'hka-realm.json').read_text(encoding='utf-8')
+        self.assertEqual(realm.count('${AD_BIND_DN:}'), 2)  # beide Anbindungen (Studenten, Mitarbeiter)
+
+        def imported_bind_dns(env_line_value: str) -> list[str]:
+            service, _ = keycloak_service({**TEST_AD, 'AD_BIND_DN': env_line_value})
+            document = json.loads(realm.replace('${AD_BIND_DN:}', service['environment']['AD_BIND_DN']))
+            providers = document['components']['org.keycloak.storage.UserStorageProvider']
+            return [p['config']['bindDn'][0] for p in providers]
+
+        self.assertEqual(imported_bind_dns("'TESTDOM\\\\svc-test'"), ['TESTDOM\\svc-test'] * 2)
+        self.assertEqual(imported_bind_dns('svc-test@ad.test'), ['svc-test@ad.test'] * 2)  # UPN ohne Backslash
+        with self.assertRaises(json.JSONDecodeError):
+            imported_bind_dns("'TESTDOM\\svc-test'")  # ein Backslash: Import scheitert
+        self.assertEqual(imported_bind_dns("'TESTDOM\\nsvc'"), ['TESTDOM\nsvc'] * 2)  # ... oder \n wird Zeilenumbruch
+
+    def test_templates_explain_service_account_and_password_file(self):
+        """HKA-135: Die Vorlagen nennen das Dienstkonto, die Schreibweise mit zwei Backslashes und die Passwort-Datei."""
+        for path in (ROOT / 'vm/.env.example', ROOT / 'server/.env.example'):
+            text = path.read_text(encoding='utf-8')
+            self.assertIn('nur das Dienstkonto', text, path)
+            self.assertIn("AD_BIND_DN='DOMÄNE\\\\name'", text, path)
+            self.assertIn('ohne Zeilenumbruch am Ende', text, path)
+        self.assertIn('Besitzer UID 1000 (Keycloak im Container), Rechte 0400', (ROOT / 'vm/.env.example').read_text())
 
     def test_vm_stack_resolves_with_template(self):
         require_stack(self)
