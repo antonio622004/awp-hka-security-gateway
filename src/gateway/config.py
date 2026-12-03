@@ -69,6 +69,7 @@ class Settings:
     touch_min_interval_seconds: int = 60
     assertion_seconds: int = 60
     login_seconds: int = 600
+    roles_refresh_seconds: int = 30
     cookie_secure: bool = True
     cookie_name: str = "__Host-hka_gateway_sid"
     login_cookie: str = "__Host-hka_gateway_login"
@@ -127,6 +128,8 @@ class Settings:
             raise ConfigError("Invalid session idle timeout")
         if not 0 <= self.touch_min_interval_seconds < self.idle_seconds:
             raise ConfigError("Session touch interval must be shorter than idle timeout")
+        if not 1 <= self.roles_refresh_seconds <= 60:  # HKA-132: Rollen nie älter als 60 s
+            raise ConfigError("Invalid role refresh interval")
         if not 1 <= self.login_seconds <= 600:
             raise ConfigError("Invalid login transaction lifetime")
         if not self.portal_audience or self.portal_audience in ("portal", "adapters"):
@@ -178,6 +181,7 @@ class Settings:
             touch_min_interval_seconds=int(os.environ.get("GW_SESSION_TOUCH_SECONDS", "60")),
             login_seconds=int(os.environ.get("GW_LOGIN_SECONDS", "600")),
             assertion_seconds=int(os.environ.get("GW_ASSERTION_SECONDS", "60")),
+            roles_refresh_seconds=int(os.environ.get("GW_ROLES_REFRESH_SECONDS", "30")),
             cookie_secure=secure,
             cookie_name="__Host-hka_gateway_sid" if secure else "hka_gateway_sid",
             login_cookie="__Host-hka_gateway_login" if secure else "hka_gateway_login",

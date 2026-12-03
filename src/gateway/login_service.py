@@ -101,12 +101,13 @@ class LoginService:
         if not code:
             raise self._failed("missing code")
         try:
-            claims, id_token = self.oidc.claims_for_code(
+            tokens: Final = self.oidc.tokens_for_code(
                 code=code, verifier=record["verifier"], nonce=record["nonce"]
             )
         except OidcError as exc:
             raise self._failed(str(exc)) from exc
 
+        claims: Final = tokens.claims
         sub: Final = claims["sub"]
         roles: Final = self.role_mapper.map_roles(sub, claims)
         if old_sid:
@@ -115,7 +116,8 @@ class LoginService:
             sub=sub,
             name=claims.get("name") or claims.get("preferred_username") or sub,
             roles=roles,
-            id_token=id_token,
+            id_token=tokens.id_token,
+            refresh_token=tokens.refresh_token,
         )
         return FinishedLogin(session=session, next=record["next"])
 
