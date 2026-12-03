@@ -1,7 +1,7 @@
-"""OIDC-Client: Authorization-URL, Code-Tausch und Prüfung des ID-Tokens (02 §4, §5).
+"""OIDC-Client: Authorization-URL, Code-Tausch, Refresh und Prüfung des ID-Tokens (02 §4, §5).
 
-Zugriffs- und Refresh-Token werden nicht aufbewahrt; das ID-Token wird geprüft und seine Claims
-werden zurückgegeben.
+Das Zugriffs-Token wird nicht aufbewahrt. Das Refresh-Token geht an die Session, damit das Gateway die Rollen ohne
+neue Anmeldung neu lesen kann (HKA-132); das ID-Token wird geprüft und seine Claims werden zurückgegeben.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import time
+from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 from urllib.parse import urlencode
@@ -27,6 +28,24 @@ TIMEOUT_SECONDS = 5.0
 
 class OidcError(Exception):
     """Fehler bei der Kommunikation mit dem IdP oder bei der Prüfung; der Grund ist nur für das Log bestimmt."""
+
+
+class OidcGrantRejected(OidcError):
+    """Der IdP lehnt das Refresh-Token ab (``invalid_grant``: Sitzung beim IdP beendet, Person gesperrt oder
+    gelöscht) oder das neue ID-Token gehört zu einer anderen Person. Die Session muss enden."""
+
+
+@dataclass(frozen=True)
+class IdpTokens:
+    """Geprüfte Antwort des Token-Endpoints.
+
+    :ivar claims: Claims des geprüften ID-Tokens
+    :ivar id_token: Das ID-Token, nur als ``id_token_hint`` für die Abmeldung
+    :ivar refresh_token: Refresh-Token, nur für das Neulesen der Rollen; nie in Logs oder Antworten
+    """
+    claims: dict[str, Any]
+    id_token: str
+    refresh_token: str = field(repr=False)
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -86,15 +105,15 @@ class OidcClient:
         query = urlencode(params)
         return f"{self._discover()['authorization_endpoint']}?{query}"
 
-    def claims_for_code(self, *, code: str, verifier: str, nonce: str) -> tuple[dict[str, Any], str]:
-        """Den Code gegen ein ID-Token tauschen, das Token prüfen (02 §5) und Claims samt Token liefern.
+    def tokens_for_code(self, *, code: str, verifier: str, nonce: str) -> IdpTokens:
+        """Den Code gegen ID- und Refresh-Token tauschen, das ID-Token prüfen (02 §5) und beides liefern.
 
         :param code: Authorization Code
         :param verifier: PKCE-Verifier der Transaktion
         :param nonce: Nonce der Transaktion
-        :return: Claims und das geprüfte ID-Token (wird nur als ``id_token_hint`` für die Abmeldung gebraucht)
-        :rtype: tuple[dict[str, Any], str]
-        :raises OidcError: Bei jedem Fehler am Token-Endpoint oder bei der Prüfung
+        :return: Claims, ID-Token und Refresh-Token
+        :rtype: IdpTokens
+        :raises OidcError: Bei jedem Fehler am Token-Endpoint, bei der Prüfung oder ohne Refresh-Token
         """
         response = self._post_token({
             "grant_type": "authorization_code",
@@ -105,7 +124,34 @@ class OidcClient:
         id_token = response.get("id_token")
         if not id_token:
             raise OidcError("token response without id_token")
-        return self._validate(id_token, nonce), id_token
+        refresh_token = response.get("refresh_token")
+        if not refresh_token:
+            # Ohne Refresh-Token könnte das Gateway die Rollen nicht neu lesen (HKA-132): lieber gar keine Session.
+            raise OidcError("token response without refresh_token")
+        return IdpTokens(self._validate(id_token, nonce), id_token, refresh_token)
+
+    def refresh(self, refresh_token: str, *, sub: str) -> IdpTokens:
+        """Mit dem Refresh-Token ein neues ID-Token holen, z. B. um die Rollen neu zu lesen (HKA-132).
+
+        Keycloak baut das neue ID-Token mit denselben Mappern und den aktuellen Attributen der Person. Ein ``nonce``
+        wird nicht geprüft: Die Antwort kommt direkt vom Token-Endpoint, mit Client-Secret, nicht über den Browser.
+        Mehrere Aufrufe mit demselben Refresh-Token sind erlaubt, solange ``revokeRefreshToken`` im Realm aus ist.
+
+        :param refresh_token: Refresh-Token aus der Session
+        :param sub: Subject der Session; das neue ID-Token muss dasselbe haben
+        :return: Claims, neues ID-Token und neues (sonst das bisherige) Refresh-Token
+        :rtype: IdpTokens
+        :raises OidcGrantRejected: Falls der IdP das Token ablehnt oder ``sub`` nicht passt
+        :raises OidcError: Falls der IdP nicht erreichbar ist oder die Prüfung fehlschlägt
+        """
+        response = self._post_token({"grant_type": "refresh_token", "refresh_token": refresh_token})
+        id_token = response.get("id_token")
+        if not id_token:
+            raise OidcError("refresh response without id_token")
+        claims = self._validate(id_token, None)
+        if claims["sub"] != sub:
+            raise OidcGrantRejected("sub changed on refresh")
+        return IdpTokens(claims, id_token, response.get("refresh_token") or refresh_token)
 
     def _hint_matches_current_keys(self, id_token: str) -> bool:
         """Ob das ID-Token noch mit den aktuellen Schlüsseln des IdP verifiziert werden kann.
@@ -176,6 +222,8 @@ class OidcClient:
                 raise OidcError(f"token endpoint unreachable: {exc}") from exc
             if response.status_code >= 500 and attempt == 1:
                 continue
+            if response.status_code == 400 and _error_code(response) == "invalid_grant":
+                raise OidcGrantRejected("token endpoint answered invalid_grant")
             if response.status_code != 200:
                 raise OidcError(f"token endpoint answered {response.status_code}")
             try:
@@ -184,11 +232,11 @@ class OidcClient:
                 raise OidcError("invalid token endpoint JSON") from exc
         raise OidcError("token endpoint failed")
 
-    def _validate(self, token: str, nonce: str) -> dict[str, Any]:
+    def _validate(self, token: str, nonce: str | None) -> dict[str, Any]:
         """ID-Token prüfen: Algorithmus, Signatur, ``iss``, ``aud``/``azp``, ``exp``, ``iat``, ``nonce``, ``sub``.
 
         :param token: Kompaktes JWT
-        :param nonce: Erwartete Nonce
+        :param nonce: Erwartete Nonce; ``None`` nur beim Refresh (keine Prüfung der Nonce)
         :return: Claims
         :rtype: dict[str, Any]
         :raises OidcError: Falls eine Prüfung fehlschlägt
@@ -213,7 +261,7 @@ class OidcClient:
         aud = claims["aud"]
         if isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != self._cfg.client_id:
             raise OidcError("azp does not match client_id")
-        if claims.get("nonce") != nonce:
+        if nonce is not None and claims.get("nonce") != nonce:
             raise OidcError("nonce mismatch")
         if not isinstance(claims["sub"], str) or not claims["sub"]:
             raise OidcError("empty sub")
@@ -279,3 +327,17 @@ def _find_key(jwks: PyJWKSet, kid: str | None):
     :return: Der Schlüssel oder ``None``
     """
     return next((k for k in jwks.keys if kid is None or k.key_id == kid), None)
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    """Feld ``error`` einer Fehlerantwort des Token-Endpoints (RFC 6749 §5.2), sonst ``None``.
+
+    :param response: Antwort des Token-Endpoints
+    :return: Fehlercode, z. B. ``invalid_grant``
+    :rtype: str | None
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("error") if isinstance(body, dict) else None

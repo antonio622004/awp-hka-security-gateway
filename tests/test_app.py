@@ -89,7 +89,8 @@ def test_login_redis_session_protected_demo_and_jwks(env):
     assert login(env).status_code == 302
     sid = client.cookies[cfg.cookie_name]
     stored = redis.hgetall(PREFIX + "sess:" + sid)
-    assert stored["sub"] == "subject-1" and "refresh_token" not in stored
+    # Refresh-Token nur in Redis, zum Neulesen der Rollen (HKA-132); in Antworten nie (siehe "must-not" unten)
+    assert stored["sub"] == "subject-1" and stored["refresh_token"] == "must-not-be-stored"
     assert redis.smembers(_user_key("subject-1")) == {sid}
     assert 0 < redis.ttl(PREFIX + "sess:" + sid) <= 300
     response = client.get("/demo", headers={"X-Portal-Assertion": "forged", "X-Gateway-Context": "forged"})
@@ -615,3 +616,52 @@ def test_hka85_other_app_pages_stay_open_for_app_users(status_routed):
     for path in ('/apps/noten/', '/apps/noten/status-report', '/apps/noten/x/status'):
         assert client.get(path).status_code == 200
     assert len(to_app) == 3 and to_portal == [] and decisions == [None, None, None]
+
+
+BROWSER_PAGE = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Site': 'same-origin',
+                'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8'}
+
+
+@pytest.mark.parametrize('headers', [BROWSER_PAGE, {'Accept': 'text/html,*/*;q=0.8'}],
+                         ids=['navigation', 'browser-ohne-sec-fetch'])
+def test_hka132_app_page_without_role_shows_portal_forbidden_page(status_routed, headers):
+    client, app, cfg, to_app, to_portal, set_roles, decisions = status_routed
+    set_roles('employee')                                 # ohne die Rolle der App (student)
+    response = client.get('/apps/noten/', headers=headers)
+    assert response.status_code == 403 and 'Kein Zugriff' in response.text
+    assert decisions == [None] and to_app == []           # das Portal entscheidet, die App sieht nichts
+    [error] = to_portal
+    assert error.method == 'GET' and error.url.path == '/_portal/error/403' and error.url.query == b''
+    claims = app.state.assertions.keys.verify(error.headers['x-portal-assertion'], cfg.portal_audience)
+    assert claims['sub'] == 'subject-1'                   # Fehlerseite im Rahmen, mit Anmeldung
+
+
+@pytest.mark.parametrize('method, headers', [
+    ('GET', {'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin', 'Accept': 'application/json'}),
+    ('GET', {'Sec-Fetch-Mode': 'cors', 'Accept': 'text/html'}),       # fetch() bleibt API, auch mit text/html
+    ('GET', {}),                                                      # curl
+    ('POST', {'Accept': 'text/html'}),                                # ohne Sec-Fetch nur GET/HEAD als Seite
+], ids=['fetch-json', 'fetch-html', 'curl', 'post-ohne-sec-fetch'])
+def test_hka132_api_call_without_role_stays_json_403(status_routed, method, headers):
+    client, _app, _cfg, to_app, to_portal, set_roles, _decisions = status_routed
+    set_roles('employee')
+    response = client.request(method, '/apps/noten/api/noten', headers=headers)
+    assert response.status_code == 403
+    assert response.headers['content-type'] == 'application/problem+json'
+    assert response.json()['title'] == 'App access denied'
+    assert to_app == [] and to_portal == []
+
+
+def test_hka132_app_page_with_role_is_forwarded_for_browsers(status_routed):
+    client, _app, _cfg, to_app, to_portal, set_roles, _decisions = status_routed
+    set_roles('student')
+    assert client.get('/apps/noten/', headers=BROWSER_PAGE).status_code == 200
+    assert len(to_app) == 1 and to_portal == []
+
+
+def test_hka132_without_portal_upstream_browser_also_gets_json_403(routed):
+    client, _app, _cfg, _redis, policy, _lookups, forwarded, _now = routed
+    policy['value']['roles'] = ['employee']
+    response = client.get('/apps/noten/', headers=BROWSER_PAGE)
+    assert response.status_code == 403 and response.json()['title'] == 'App access denied'
+    assert forwarded == []

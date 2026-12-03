@@ -183,6 +183,22 @@ async def _stream(upstream: httpx.Response) -> AsyncIterator[bytes]:
         yield chunk
 
 
+def is_page_request(request: Request) -> bool:
+    """Ob der Browser eine Seite lädt (Navigation) statt Daten abzurufen (``fetch``, API, ``curl``).
+
+    ``Sec-Fetch-Mode: navigate`` zählt als Seite. Ohne ``Sec-Fetch-Mode`` (ältere Browser) zählt nur GET/HEAD mit
+    ``text/html`` in ``Accept``. Alles andere ist ein API-Aufruf und bekommt weiter JSON.
+
+    :param request: Anfrage
+    :return: ``True`` für eine Seitennavigation
+    :rtype: bool
+    """
+    mode = request.headers.get("sec-fetch-mode")
+    if mode is not None:
+        return mode == "navigate"
+    return request.method in ("GET", "HEAD") and "text/html" in request.headers.get("accept", "")
+
+
 def is_same_origin(request: Request) -> bool:
     """CSRF-Prüfung für Anfragen mit Seiteneffekt (02 §6).
 
