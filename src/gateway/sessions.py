@@ -7,7 +7,7 @@ it is computed from created + absolute_seconds, not a separate Redis field.
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -21,6 +21,9 @@ class Session:
     :ivar roles: Rollen
     :ivar csrf: CSRF-Token für Formulare
     :ivar id_token: ID-Token des IdP, nur als ``id_token_hint`` für die Abmeldung beim IdP
+    :ivar expires_at: Ende der absoluten Laufzeit (Unix-Zeit)
+    :ivar refresh_token: Refresh-Token des IdP, nur zum Neulesen der Rollen (HKA-132); nie in Logs oder Antworten
+    :ivar roles_at: Wann die Rollen zuletzt beim IdP gelesen wurden (Unix-Zeit)
     """
     sid: str
     sub: str
@@ -29,6 +32,8 @@ class Session:
     csrf: str
     id_token: str | None = None
     expires_at: int = 0
+    refresh_token: str | None = field(default=None, repr=False)
+    roles_at: int = 0
 
     def has_role(self, role: str) -> bool:
         """Ob die Session eine Rolle hat.
@@ -52,13 +57,15 @@ class Session:
 class SessionStore(Protocol):
     """Übernommener Store-Vertrag; der Gateway verwendet ausschließlich Redis."""
 
-    def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None) -> Session:
+    def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
+               refresh_token: str | None = None) -> Session:
         """Eine Session anlegen.
 
         :param sub: Subject des IdP
         :param name: Anzeigename
         :param roles: Rollen
         :param id_token: ID-Token des IdP für die Abmeldung beim IdP
+        :param refresh_token: Refresh-Token des IdP zum Neulesen der Rollen
         :return: Die neue Session
         :rtype: Session
         """
