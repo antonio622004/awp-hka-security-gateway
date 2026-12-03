@@ -239,6 +239,40 @@
         }
       ],
       "attributes": {}
+    },
+    {
+      "id": "299a6bd5-f8c9-4ce6-aeed-62318fdc0923",
+      "username": "test-hean",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "hean",
+      "email": "test-hean@portal.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-hean",
+          "temporary": false
+        }
+      ],
+      "attributes": {}
+    },
+    {
+      "id": "ea389102-349b-45ef-9663-d4ae7313a811",
+      "username": "test-stja",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Test",
+      "lastName": "stja",
+      "email": "test-stja@portal.test",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "test-stja",
+          "temporary": false
+        }
+      ],
+      "attributes": {}
     }
   ],
   "loginTheme": "hka",
