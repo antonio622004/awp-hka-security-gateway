@@ -47,6 +47,8 @@ class VmComposeTests(unittest.TestCase):
 
     def test_secrets_data_and_images_on_the_vm(self):
         secrets = {name: s['file'] for name, s in self.document['secrets'].items()}
+        ad_password = secrets.pop('ad_bind_password')  # AD in der Vorlage aus: leerer Platzhalter aus dem Repository
+        self.assertTrue(ad_password.endswith('/keycloak/ohne-ad/bind-password'), ad_password)
         self.assertTrue(all(path.startswith('/srv/portal/gateway/secrets/') for path in secrets.values()), secrets)
         mounts = {v['target']: v['source'] for v in self.services['backend']['volumes']}
         self.assertEqual(mounts, {'/var/lib/portal/manifests': '/srv/portal/manifests',
