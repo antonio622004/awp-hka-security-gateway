@@ -12,3 +12,30 @@ include:
   - path: ../gateway/compose.yml                                          # gateway, gateway-redis, keycloak
   - path: ../../awp-hka-intranet-portal/extras/compose/backend/compose.yml  # backend (Portal)
   - path: ../../awp-hka-adapter/compose.yml                                 # adapter
+
+# Test-IdP für Shibboleth (HKA-128), nur lokal und nur mit Profil: tools/shib-test.sh an|aus (docs/shibboleth.md).
+# Ein zweites Keycloak spielt das Shibboleth der Hochschule (SAML). Testpersonen wie im Realm hka, Passwort wie lokal.
+# Nie auf der VM, nie im Betriebspaket: vm/compose.yml bindet diese Datei nicht ein.
+services:
+  test-idp:
+    profiles: [shib-test]
+    image: quay.io/keycloak/keycloak:26.4
+    command: [start-dev, --import-realm]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?Admin-Passwort für Keycloak fehlt (.env)}
+      KC_HTTP_PORT: "8080"
+      KC_HOSTNAME: http://localhost:8181
+    volumes:
+      - type: bind
+        source: ./test-idp/realm.json
+        target: /opt/keycloak/data/import/shib-test.json
+        read_only: true
+    ports:
+      - "127.0.0.1:8181:8080"
+    networks: [test-idp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  test-idp: {}                # eigenes Netz: Keycloak und Test-IdP sprechen nie direkt miteinander (SAML über den Browser)
