@@ -11,6 +11,12 @@
 # - Die Root-CA des AD (HS-Root) liegt als PEM in einem Ordner (AD_TRUSTSTORE_SOURCE), den Keycloak über
 #   KC_TRUSTSTORE_PATHS lädt. Die Zertifikatsprüfung bleibt immer an.
 # Ohne Angaben greifen die leeren Platzhalter in keycloak/ohne-ad/.
+#
+# Shibboleth der Hochschule als Identity Provider (SAML, HKA-128), nur wenn SHIB_ENABLED=true; sonst wie bisher:
+# - Alle Werte kommen aus der .env (nie ins Repository): Entity-IDs, SSO- und SLO-URL, Signatur-Zertifikat des IdP
+#   (einzeilig, ohne BEGIN/END-Zeilen), Attribut mit dem Benutzernamen (wie sAMAccountName im AD, Standard uid).
+# - Wer über Shibboleth kommt, wird nur mit einem vorhandenen Konto (AD oder lokal) verknüpft, nie neu angelegt.
+# - Ablauf, Liste für die IT und lokale Probe mit Test-IdP (tools/shib-test.sh): docs/shibboleth.md
 name: hka-keycloak
 
 services:
@@ -30,6 +36,13 @@ services:
       AD_URL: ${AD_URL:-}
       AD_BASE_DN: ${AD_BASE_DN:-}
       AD_BIND_DN: ${AD_BIND_DN:-}
+      SHIB_ENABLED: ${SHIB_ENABLED:-false}
+      SHIB_SP_ENTITY_ID: ${SHIB_SP_ENTITY_ID:-}
+      SHIB_ENTITY_ID: ${SHIB_ENTITY_ID:-}
+      SHIB_SSO_URL: ${SHIB_SSO_URL:-}
+      SHIB_SLO_URL: ${SHIB_SLO_URL:-}
+      SHIB_SIGNING_CERT: ${SHIB_SIGNING_CERT:-}
+      SHIB_USERNAME_ATTRIBUTE: ${SHIB_USERNAME_ATTRIBUTE:-uid}
       KC_VAULT: file
       KC_VAULT_DIR: /run/secrets
       KC_TRUSTSTORE_PATHS: /run/keycloak/truststore
