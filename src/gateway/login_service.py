@@ -41,18 +41,21 @@ class LoginService:
         login_store: RedisLoginStore,
         role_mapper: RoleMapper,
         sessions: SessionStore,
+        idp_hint: str | None = None,
     ) -> None:
-        """Konstruktor mit OIDC-Client, Login-Store, Role-Mapper und Session-Service."""
+        """Konstruktor mit OIDC-Client, Login-Store, Role-Mapper, Session-Service und IdP-Hinweis (``GW_IDP_HINT``)."""
         self.oidc: OidcClient = oidc
         self.login_store: RedisLoginStore = login_store
         self.role_mapper: RoleMapper = role_mapper
         self.sessions: SessionStore = sessions
+        self.idp_hint: str | None = idp_hint
 
-    def start(self, next_path: str | None, language: str | None = None) -> StartedLogin:
+    def start(self, next_path: str | None, language: str | None = None, *, lokal: bool = False) -> StartedLogin:
         """Login-Transaktion anlegen und die Adresse beim IdP liefern.
 
         :param next_path: Gewünschter Zielpfad, wird gegen Open Redirects geprüft
         :param language: Sprache der Anmeldeseite (``de`` oder ``en``)
+        :param lokal: Ohne ``GW_IDP_HINT`` anmelden, also über die Anmeldemaske von Keycloak (HKA-128, Notfall-Login)
         :return: Redirect-Ziel und Transaktions-ID
         :rtype: StartedLogin
         :raises LoginFailedError: Falls der IdP nicht erreichbar ist
@@ -64,7 +67,8 @@ class LoginService:
         target: Final = sanitize_next(next_path)
         try:
             url: Final = self.oidc.authorization_url(
-                state=state, nonce=nonce, verifier=verifier, ui_locales=language
+                state=state, nonce=nonce, verifier=verifier, ui_locales=language,
+                idp_hint=None if lokal else self.idp_hint,
             )
         except OidcError as exc:
             raise self._failed(f"discovery: {exc}") from exc
