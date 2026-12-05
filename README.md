@@ -123,6 +123,9 @@ hat lokale Standardwerte in den Compose-Dateien. Compose liest die `.env` im Ord
    Seitenrahmen der Apps schicken es direkt aus einem Dialog; Schutz über CSRF-Wert bzw. Origin und
    `Sec-Fetch-Site` (Details: [docs/gateway-portal.md](docs/gateway-portal.md#abmelden)).
    `GET /logout` zeigt als Fallback eine Bestätigungsseite.
+7. Shibboleth der Hochschule (HKA-128, vorbereitet, Standard aus): Keycloak leitet per SAML weiter und verknüpft nur
+   mit vorhandenen Konten. Mit `GW_IDP_HINT` geht `/login` direkt dorthin, `/login?lokal` zeigt die Anmeldemaske
+   (Notfall-Login). Details: [docs/shibboleth.md](docs/shibboleth.md).
 
 Ungültige oder abgelaufene Sitzung: **401** bzw. neue Anmeldung; Redis-Fehler: **503**, ohne Fallback.
 Ausgestellte Assertions sind bis zu ihrem Ablauf gültig. Noch nicht umgesetzt: Refresh, Backchannel Logout,
@@ -141,6 +144,7 @@ Standardwerte aus `gateway/compose.yml` (lokal); die VM überschreibt sie in `vm
 | `GW_OIDC_ISSUER` | Issuer, wie der Browser Keycloak sieht | `http://localhost:8180/realms/hka` |
 | `GW_OIDC_DISCOVERY_URL` | Discovery intern | `http://keycloak:8080/realms/hka/.well-known/…` |
 | `GW_OIDC_CLIENT_ID` | Client im Realm | `portal` |
+| `GW_IDP_HINT` | Alias des IdP in Keycloak (`hka-shibboleth`): Anmeldung direkt dorthin, `/login?lokal` ohne | leer (Maske) |
 | `GW_SESSION_SECONDS` / `GW_SESSION_IDLE_SECONDS` | höchstens / Leerlauf | 8 h / 30 min |
 | `GW_ASSERTION_SECONDS` | Laufzeit einer Assertion | 60 s |
 | `GW_DEMO_ENABLED` | Testendpunkt `/demo` | `false` |
@@ -209,5 +213,6 @@ Vertrag mit dem Portal; dafür müssen Docker und die Nachbar-Repos vorhanden se
 
 * [docs/gateway-portal.md](docs/gateway-portal.md): Vertrag Gateway ↔ Portal, CSRF, Abmelden, Netze, häufige Fehler
 * [docs/vm.md](docs/vm.md): Test-VM Schritt für Schritt
+* [docs/shibboleth.md](docs/shibboleth.md): Shibboleth vorbereiten (HKA-128), lokaler Test-IdP, Liste für die IT
 * Historisch (Migration November 2026): [analysis.md](docs/analysis.md), [migration-parity.md](docs/migration-parity.md),
   [internal-registry.md](docs/internal-registry.md), [proxy-decision-b.md](docs/proxy-decision-b.md)
