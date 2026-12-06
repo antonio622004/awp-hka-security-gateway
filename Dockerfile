@@ -18,6 +18,9 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/.venv/bin:$PATH"
 RUN useradd --uid 10001 --create-home gateway
 COPY --from=builder /app/.venv ./.venv
+# Design-Kit für die Fehlerseiten (HKA-142), dieselbe Kopie wie im Keycloak-Image
+COPY keycloak/theme-kit ./kit
+ENV GW_KIT_DIR=/app/kit
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
