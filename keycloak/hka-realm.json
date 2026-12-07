@@ -723,7 +723,14 @@
           "temporary": false
         }
       ],
-      "attributes": {}
+      "attributes": {
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Professor"
+        ]
+      }
     },
     {
       "id": "ea389102-349b-45ef-9663-d4ae7313a811",
@@ -740,7 +747,14 @@
           "temporary": false
         }
       ],
-      "attributes": {}
+      "attributes": {
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Professor"
+        ]
+      }
     }
   ],
   "loginTheme": "hka",
@@ -758,5 +772,61 @@
   "maxFailureWaitSeconds": 1800,
   "maxDeltaTimeSeconds": 43200,
   "quickLoginCheckMilliSeconds": 1000,
-  "minimumQuickLoginWaitSeconds": 60
+  "minimumQuickLoginWaitSeconds": 60,
+  "identityProviders": [
+    {
+      "alias": "hka-shibboleth",
+      "displayName": "HKA-Anmeldung",
+      "providerId": "saml",
+      "enabled": "${SHIB_ENABLED:false}",
+      "hideOnLogin": true,
+      "trustEmail": false,
+      "storeToken": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "hka-erster-broker-login",
+      "config": {
+        "entityId": "${SHIB_SP_ENTITY_ID:}",
+        "idpEntityId": "${SHIB_ENTITY_ID:}",
+        "singleSignOnServiceUrl": "${SHIB_SSO_URL:}",
+        "singleLogoutServiceUrl": "${SHIB_SLO_URL:}",
+        "nameIDPolicyFormat": "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
+        "principalType": "ATTRIBUTE",
+        "principalAttribute": "${SHIB_USERNAME_ATTRIBUTE:uid}",
+        "postBindingAuthnRequest": "true",
+        "postBindingResponse": "true",
+        "postBindingLogout": "true",
+        "validateSignature": "true",
+        "signingCertificate": "${SHIB_SIGNING_CERT:}",
+        "wantAssertionsSigned": "true",
+        "wantAuthnRequestsSigned": "false",
+        "backchannelSupported": "false",
+        "syncMode": "IMPORT"
+      }
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "hka-erster-broker-login",
+      "description": "Erste Anmeldung über Shibboleth (HKA-128): nur mit einem vorhandenen Konto (AD oder lokal) verknüpfen, nie neu anlegen",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "idp-detect-existing-broker-user",
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "idp-auto-link",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "authenticatorFlow": false,
+          "userSetupAllowed": false
+        }
+      ]
+    }
+  ]
 }

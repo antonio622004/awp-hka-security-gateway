@@ -60,7 +60,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     role_mapper = role_mapper if role_mapper is not None else (
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
     )
-    login_service = LoginService(oidc, login_store, role_mapper, sessions)
+    login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
     assertions = Assertions(settings.signing_key, issuer, settings.portal_audience,
                             settings.assertion_seconds, clock, role_vocabulary=settings.role_vocabulary,
@@ -307,7 +307,9 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
 
     @app.get("/login")
     def login(request: Request, next: str | None = None):
-        started = login_service.start(next, language_of(request))
+        # /login?lokal: ohne GW_IDP_HINT, also zur Anmeldemaske von Keycloak (Notfall-Admins, Testpersonen; HKA-128)
+        lokal = "lokal" in request.query_params
+        started = login_service.start(next, language_of(request), lokal=lokal)
         response = RedirectResponse(started.url, status_code=302)
         set_cookie(response, settings.login_cookie, started.lid, max_age=settings.login_seconds)
         return response

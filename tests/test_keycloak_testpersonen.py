@@ -35,6 +35,10 @@ PERSONS = {
     'lehrbeauftragte': ('90ba9e1f-1d3c-423b-966a-ecbf385ad782',
                         {'hka_konto': ['mitarbeiter'], 'title': ['Lehrbeauftragte']}, {'employee', 'lecturer'}),
     'gast': ('1dbbac05-b6f3-469b-9c01-07a8c9bc0aa4', {}, set()),
+    'test-hean': ('299a6bd5-f8c9-4ce6-aeed-62318fdc0923',
+                  {'hka_konto': ['mitarbeiter'], 'title': ['Professor']}, {'employee', 'professor'}),
+    'test-stja': ('ea389102-349b-45ef-9663-d4ae7313a811',
+                  {'hka_konto': ['mitarbeiter'], 'title': ['Professor']}, {'employee', 'professor'}),
 }
 
 
