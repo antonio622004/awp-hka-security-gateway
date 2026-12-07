@@ -72,6 +72,8 @@ Was wir brauchen:
 - Metadaten des IdP (URL oder Datei): Entity-ID, SSO- und SLO-Adresse, Signatur-Zertifikat.
 - Freigabe dieser Attribute für unseren SP:
   - Benutzername wie `sAMAccountName` im AD (z. B. `uid`); Name des Attributs für `SHIB_USERNAME_ATTRIBUTE`,
+  - `eduPersonUniqueId`: feste Kennung, die nie neu vergeben wird (damit die Verknüpfung später nicht am
+    Benutzernamen hängt, HKA-145),
   - `eduPersonAffiliation` (für später, HKA-145),
   - `givenName`, `sn`.
 - NameID-Format `persistent`.
