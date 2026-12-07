@@ -723,7 +723,14 @@
           "temporary": false
         }
       ],
-      "attributes": {}
+      "attributes": {
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Professor"
+        ]
+      }
     },
     {
       "id": "ea389102-349b-45ef-9663-d4ae7313a811",
@@ -740,7 +747,14 @@
           "temporary": false
         }
       ],
-      "attributes": {}
+      "attributes": {
+        "hka_konto": [
+          "mitarbeiter"
+        ],
+        "title": [
+          "Professor"
+        ]
+      }
     }
   ],
   "loginTheme": "hka",
