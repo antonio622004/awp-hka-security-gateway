@@ -53,7 +53,8 @@ class AppProxy:
         self.client: Final = httpx.AsyncClient(
             transport=transport,
             cookies=CookieJar(policy=RejectCookies()),
-            timeout=httpx.Timeout(cfg.read_timeout_seconds, connect=cfg.connect_timeout_seconds),
+            timeout=httpx.Timeout(cfg.read_timeout_seconds, connect=cfg.connect_timeout_seconds, pool=2.0),
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=64, keepalive_expiry=5.0),
             follow_redirects=False, trust_env=False,
         )
 
@@ -90,6 +91,9 @@ class AppProxy:
             )
         except httpx.ConnectError as exc:
             logger.warning("slug={} upstream unreachable: {}", slug, type(exc).__name__)
+            raise UnavailableError(slug) from exc
+        except httpx.PoolTimeout as exc:  # alle 512 Verbindungen belegt: wie ein Ausfall behandeln, schnell 503
+            logger.warning("slug={} upstream pool exhausted", slug)
             raise UnavailableError(slug) from exc
         except httpx.TimeoutException as exc:
             logger.warning("slug={} upstream timeout", slug)

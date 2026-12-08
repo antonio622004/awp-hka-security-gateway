@@ -38,6 +38,9 @@ services:
       GW_REGISTRY_URL: http://backend:8000
       GW_INTERNAL_HOSTS: gateway            # Host-Header, wenn das Portal die JWKS abholt
       GW_APP_UPSTREAM: http://app-{slug}:8080
+      GW_LOG_LEVEL: ${GW_LOG_LEVEL:-INFO}   # loguru; DEBUG schreibt eine Zeile je Anfrage (HKA-163)
+      GW_MAX_INFLIGHT: ${GW_MAX_INFLIGHT:-256}   # gleichzeitige Anfragen, darüber 503-Seite nach GW_QUEUE_SECONDS (HKA-163)
+      GW_QUEUE_SECONDS: ${GW_QUEUE_SECONDS:-2}
       GW_ADAPTER_URL: http://adapter:8080   # Konten verknüpfen (/connect/bwsync), Netz "apps"
       GW_ROLES_FILE: /run/config/roles.yml
       GW_ROLE_VOCABULARY: student,employee,professor,lecturer,platform-admin,maintainer,pilot-tester
@@ -52,6 +55,11 @@ services:
     depends_on:
       gateway-redis:
         condition: service_healthy
+    # HKA-163: Jede Verbindung einer Person und jede zu Redis, Portal und Apps braucht eine Datei. Das Standardlimit von
+    # 1024 war bei etwa 1000 gleichzeitigen Personen erreicht ("Too many open files" in accept(), Anfragen bis 99 s
+    # in der Schlange, Docker meldete "unhealthy").
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
