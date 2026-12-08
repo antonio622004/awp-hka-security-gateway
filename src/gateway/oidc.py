@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import threading
 import time
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
@@ -23,6 +24,11 @@ from .config import OidcConfig
 # Extracted from portal/auth/oidc.py at b7823bb; no portal runtime dependency.
 CACHE_SECONDS = 600
 TIMEOUT_SECONDS = 5.0
+# Vor einer neuen Anmeldung fragt das Gateway den IdP kurz (HKA-160): Verbindung höchstens 0,3 s, Antwort höchstens 0,7 s,
+# also nie länger als eine Sekunde. Das Ergebnis (auch ein Fehlschlag) gilt wenige Sekunden: so kostet nicht jede
+# Anmeldung eine Anfrage, und viele Anmeldungen bei hängendem IdP belegen nicht je eine Sekunde einen Thread.
+PROBE_TIMEOUT = httpx.Timeout(1.0, connect=0.3, read=0.7)
+PROBE_CACHE_SECONDS = 5.0
 
 
 class OidcError(Exception):
@@ -43,14 +49,18 @@ def pkce_challenge(verifier: str) -> str:
 class OidcClient:
     """OIDC-Client für einen IdP (Discovery und JWKS werden zehn Minuten gecacht)."""
     def __init__(self, cfg: OidcConfig, http: httpx.Client | None = None,
-                 transport: httpx.BaseTransport | None = None) -> None:
+                 transport: httpx.BaseTransport | None = None, clock=time.monotonic) -> None:
         """Konstruktor mit Einstellungen und HTTP-Client.
 
         :param cfg: Einstellungen des IdP und des Clients
         :param http: HTTP-Client, sonst ein Client mit fünf Sekunden Timeout
         :param transport: Transport für den eigenen Client statt des Netzwerks, für Tests
+        :param clock: Uhr in Sekunden für das gemerkte Ergebnis der Erreichbarkeitsprüfung, für Tests
         """
         self._cfg = cfg
+        self._clock = clock
+        self._probe: tuple[float, str | None] | None = None  # (Zeitpunkt, Grund des Fehlschlags oder None)
+        self._probe_lock = threading.Lock()
         # Ein Client für alle Personen: nie Cookies speichern oder mitschicken (Jar direkt übergeben).
         self._http = http or httpx.Client(timeout=TIMEOUT_SECONDS, transport=transport,
                                           cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
@@ -69,8 +79,10 @@ class OidcClient:
         :param ui_locales: Sprache der Anmeldeseite (``de`` oder ``en``), ``None`` lässt dem IdP die Wahl
         :return: Adresse des Authorization-Endpoints mit Query
         :rtype: str
-        :raises OidcError: Falls die Discovery fehlschlägt
+        :raises OidcError: Falls der IdP nicht antwortet (Prüfung vorab, auch innerhalb der zehn Minuten des Discovery-Caches)
+            oder die Discovery fehlschlägt
         """
+        self._ensure_reachable()  # sonst schickt der Cache die Person auf eine tote Adresse (HKA-160)
         params = {
             "response_type": "code",
             "client_id": self._cfg.client_id,
@@ -234,6 +246,39 @@ class OidcClient:
                 raise OidcError("discovery issuer mismatch")
             self._discovery = (now, document)
         return self._discovery[1]
+
+    def _ensure_reachable(self) -> None:
+        """Prüfen, dass der IdP gerade antwortet; das Ergebnis gilt :data:`PROBE_CACHE_SECONDS`.
+
+        Fragt die Discovery-Adresse ohne Cache mit höchstens einer Sekunde Zeit. Gleichzeitige Aufrufe warten auf dieselbe
+        Prüfung statt je eine zu starten.
+
+        :raises OidcError: Falls der IdP nicht oder nicht rechtzeitig mit 200 antwortet; der Grund ist nur für das Log
+        """
+        with self._probe_lock:
+            if self._probe is None or self._clock() - self._probe[0] > PROBE_CACHE_SECONDS:
+                reason = self._probe_idp()
+                self._probe = (self._clock(), reason)
+                if reason is not None:
+                    logger.warning("idp_unreachable reason={}", reason)
+            reason = self._probe[1]
+        if reason is not None:
+            raise OidcError(reason)
+
+    def _probe_idp(self) -> str | None:
+        """Discovery-Adresse einmal abfragen.
+
+        :return: ``None`` bei Antwort 200, sonst der Grund (Art des Fehlers, ohne Adresse und Text)
+        :rtype: str | None
+        """
+        url = self._cfg.discovery_url or f"{self._cfg.issuer}/.well-known/openid-configuration"
+        try:
+            response = self._http.get(url, timeout=PROBE_TIMEOUT)
+        except httpx.HTTPError as exc:
+            return f"identity provider not reachable: {type(exc).__name__}"
+        if response.status_code != 200:
+            return f"identity provider answered {response.status_code}"
+        return None
 
     def _signing_key(self, kid: str | None, *, fresh: bool = False):
         """Öffentlichen Schlüssel zur ``kid`` liefern; bei unbekannter ``kid`` wird die JWKS einmal neu geladen.
