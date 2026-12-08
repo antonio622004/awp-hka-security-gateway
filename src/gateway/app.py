@@ -27,13 +27,14 @@ from .config import Settings
 from .oidc import OidcClient, OidcError
 from .redis_sessions import RedisLoginStore, RedisSessionStore
 from .sessions import Session
+from .role_refresh import RefreshingSessionStore
 from .roles import RoleMapper, load_role_mapper
 from .login_service import LoginService
 from .exceptions import LoginFailedError, LoginRequiredError, NotFoundError, ForbiddenError, UnavailableError
 from .registry_client import RegistryClient, RegistryUnavailableError
 from .redirects import login_url, sanitize_return
 from .language import COOKIE_MAX_AGE, LANGUAGES, pick_language
-from .proxy import AppProxy, is_same_origin
+from .proxy import AppProxy, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
@@ -53,12 +54,15 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         settings.redis_url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2,
     )
     oidc = oidc_client if oidc_client is not None else OidcClient(settings.oidc)
-    sessions = RedisSessionStore(redis, idle_seconds=settings.idle_seconds,
-                                 absolute_seconds=settings.session_seconds,
-                                 touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock)
     login_store = RedisLoginStore(redis, ttl_seconds=settings.login_seconds)
     role_mapper = role_mapper if role_mapper is not None else (
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
+    )
+    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132)
+    sessions = RefreshingSessionStore(
+        RedisSessionStore(redis, idle_seconds=settings.idle_seconds, absolute_seconds=settings.session_seconds,
+                          touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
+        oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
     )
     login_service = LoginService(oidc, login_store, role_mapper, sessions)
     issuer = settings.assertion_issuer or settings.public_url + "/"
@@ -207,6 +211,9 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         # dem Zweck "status" (nur platform-admin, unabhängig von den Rollen der App); alle anderen sehen die 403-Seite
         # des Portals statt einer JSON-Antwort.
         status_page = path.rstrip("/") == "status"
+        # App-Seite ohne Rolle (HKA-132): Lädt der Browser eine Seite, kommt die 403-Seite des Portals ("Kein
+        # Zugriff"); API-Aufrufe bekommen weiter JSON 403.
+        page_request = portal_proxy is not None and is_page_request(request)
         denied = []
 
         def authorize():
@@ -216,16 +223,22 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             if session is None:
                 raise LoginRequiredError
             if not status_page:
-                return session, registry.authorize(slug, assertions.mint(session))
+                try:
+                    return session, registry.authorize(slug, assertions.mint(session))
+                except ForbiddenError:
+                    if not page_request:
+                        raise
+                    denied.append("app_access_denied")
+                    return session, None
             try:
                 return session, registry.authorize(slug, assertions.mint(session), purpose="status")
             except ForbiddenError:
-                denied.append(True)
+                denied.append("app_status_denied")
                 return session, None
 
         session, descriptor = await run_in_threadpool(authorize)
         if denied:
-            log.info(json.dumps({"event": "app_status_denied", "request_id": request.state.request_id, "slug": slug}))
+            log.info(json.dumps({"event": denied[0], "request_id": request.state.request_id, "slug": slug}))
             return await portal_error_page(request, session, 403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(request):
             raise ForbiddenError(slug)
@@ -347,7 +360,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     @app.get("/logout")
     def logout_confirmation(request: Request):
         sid = request.cookies.get(settings.cookie_name)
-        session = sessions.get(sid) if sid and valid_id(sid) else None
+        # Abmelden ohne Refresh: soll auch gehen, wenn der IdP ausfällt (HKA-132)
+        session = sessions.get_stored(sid) if sid and valid_id(sid) else None
         if session is None:
             return RedirectResponse("/", status_code=302)
         csrf = html.escape(session.csrf, quote=True)
@@ -361,7 +375,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form("")):
         sid = request.cookies.get(settings.cookie_name)
-        session = sessions.get(sid) if sid and valid_id(sid) else None
+        session = sessions.get_stored(sid) if sid and valid_id(sid) else None
         if session is None:
             # Alter Tab oder schon abgemeldet (HKA-118): kein Fehler, sondern zur Startseite, die zur Anmeldung führt.
             response = RedirectResponse("/", status_code=303)

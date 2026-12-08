@@ -116,16 +116,25 @@ hat lokale Standardwerte in den Compose-Dateien. Compose liest die `.env` im Ord
 2. Keycloak führt den Authorization Code Flow mit S256-PKCE aus. Kein Password Grant.
 3. `/oidc/callback` konsumiert die Transaktion einmalig (`GETDEL`), prüft State, ID-Token-Signatur, Issuer,
    Audience, Ablauf und Nonce, rotiert eine bestehende Session und springt geprüft nach `next` zurück.
-4. Redis erhält `sub`, Name, die über `GW_ROLES_FILE` gemappten Rollen, CSRF-Token und das ID-Token nur für
-   den IdP-Logout. Access- und Refresh-Tokens werden nicht gespeichert.
-5. Jede Anfrage an Portal oder App bekommt eine frische Assertion (60 s), nie aus einem Cache.
-6. Abmelden: `POST /logout` löscht Session und Cookie und leitet zum Logout bei Keycloak weiter. Portal und
+4. Redis erhält `sub`, Name, die über `GW_ROLES_FILE` gemappten Rollen, CSRF-Token, das ID-Token nur für
+   den IdP-Logout und das Refresh-Token nur zum Neulesen der Rollen. Das Access-Token wird nicht gespeichert.
+5. Rollen ohne neue Anmeldung (HKA-132): Sind die Rollen älter als `GW_ROLES_REFRESH_SECONDS` (30 s), holt das
+   Gateway mit dem Refresh-Token ein neues ID-Token und berechnet die Rollen neu. Lehnt Keycloak ab (gesperrt,
+   Sitzung beendet), endet die Session; ist Keycloak nicht erreichbar, antwortet das Gateway mit **503** statt
+   alte Rollen zu nutzen. Bei parallelen Anfragen fragt meist nur eine (Sperre in Redis); das ist auch ohne Sperre
+   sicher, solange `revokeRefreshToken` im Realm aus ist. Abmelden fragt Keycloak nicht. Sessions von vor
+   HKA-132 haben kein Refresh-Token und enden beim nächsten Aufruf (einmal neu anmelden).
+6. Jede Anfrage an Portal oder App bekommt eine frische Assertion (60 s), nie aus einem Cache.
+7. Abmelden: `POST /logout` löscht Session und Cookie und leitet zum Logout bei Keycloak weiter. Portal und
    Seitenrahmen der Apps schicken es direkt aus einem Dialog; Schutz über CSRF-Wert bzw. Origin und
    `Sec-Fetch-Site` (Details: [docs/gateway-portal.md](docs/gateway-portal.md#abmelden)).
    `GET /logout` zeigt als Fallback eine Bestätigungsseite.
 
 Ungültige oder abgelaufene Sitzung: **401** bzw. neue Anmeldung; Redis-Fehler: **503**, ohne Fallback.
-Ausgestellte Assertions sind bis zu ihrem Ablauf gültig. Noch nicht umgesetzt: Refresh, Backchannel Logout,
+App ohne passende Rolle: **403**. Lädt der Browser eine Seite (`Sec-Fetch-Mode: navigate`, ältere Browser:
+GET mit `Accept: text/html`), kommt die Portal-Seite „Kein Zugriff“ wie bei der Statusseite; API-Aufrufe
+(`fetch`, `curl`) bekommen JSON (`application/problem+json`).
+Ausgestellte Assertions sind bis zu ihrem Ablauf gültig. Noch nicht umgesetzt: Backchannel Logout,
 globale Sperren, Login-Rate-Limits und getrennte Origins für Apps (siehe Browser-Isolation in
 [docs/gateway-portal.md](docs/gateway-portal.md#netz-und-betrieb)).
 
@@ -143,6 +152,7 @@ Standardwerte aus `gateway/compose.yml` (lokal); die VM überschreibt sie in `vm
 | `GW_OIDC_CLIENT_ID` | Client im Realm | `portal` |
 | `GW_SESSION_SECONDS` / `GW_SESSION_IDLE_SECONDS` | höchstens / Leerlauf | 8 h / 30 min |
 | `GW_ASSERTION_SECONDS` | Laufzeit einer Assertion | 60 s |
+| `GW_ROLES_REFRESH_SECONDS` | Rollen höchstens so alt, dann neu bei Keycloak lesen (1–60; nicht in Compose) | 30 s |
 | `GW_DEMO_ENABLED` | Testendpunkt `/demo` | `false` |
 | `GW_ROLES_FILE`, `GW_ROLE_VOCABULARY` | Zuordnung IdP-Claims → Rollen (`roles.yml` aus dem Portal), erlaubte Rollen | fest |
 | `GW_PORTAL_UPSTREAM`, `GW_REGISTRY_URL`, `GW_APP_UPSTREAM` | Portal und Apps intern | `http://backend:8000`, `http://app-{slug}:8080` |
@@ -183,11 +193,13 @@ Den Vertrag mit dem Portal (Entscheidungs-API, CSRF, Abmelden, Netze) beschreibt
 
 ## Sessions in Redis
 
-* `hka-gateway:v2:sess:<sid>`: Hash mit sub, name, roles, csrf, created, last_seen, optional id_token; EXPIRE
+* `hka-gateway:v2:sess:<sid>`: Hash mit sub, name, roles, roles_at, csrf, created, last_seen, refresh_token,
+  optional id_token; EXPIRE
   für Inaktivität. Aktivität verlängert höchstens einmal pro `GW_SESSION_TOUCH_SECONDS`, nie über die
   absolute Laufzeit hinaus.
 * `hka-gateway:v2:usr:<sha256(sub)>:sessions`: Set mit Session-IDs.
 * `hka-gateway:v2:oidc:<lid>`: Einmaltransaktion der Anmeldung (GETDEL).
+* `hka-gateway:v2:refresh:<sid>`: Sperre beim Neulesen der Rollen (15 s).
 
 Redis läuft ohne Persistenz: Nach einem Neustart müssen sich alle neu anmelden. Bekannt und nicht umgesetzt:
 atomarer Touch nur bestehender Sessions, Begrenzung der Redis-TTL auf die Restlaufzeit, Bereinigung des
