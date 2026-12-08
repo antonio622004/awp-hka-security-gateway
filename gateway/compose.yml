@@ -1,6 +1,7 @@
 # Security-Gateway: Anmeldung bei Keycloak (OIDC), Session in Redis, Assertions für Portal und Apps.
 # Aufruf: über server/compose.yml (lokal) oder vm/compose.yml (VM), nicht einzeln.
-# Allein gestartet findet das Gateway Keycloak und Portal nicht (eigenes Projekt).
+# Allein gestartet findet das Gateway Keycloak und Portal nicht (eigenes Projekt); depends_on auf "backend" (Portal,
+# kommt erst aus server/ oder vm/) lässt "docker compose -f gateway/compose.yml" allein sogar abbrechen.
 # Werte, die sich zwischen lokal und VM unterscheiden, kommen aus der .env von server/ bzw. vm/.
 name: hka-gateway
 
@@ -51,6 +52,10 @@ services:
     networks: [default, sessions, identity, portal, apps]
     depends_on:
       gateway-redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backend:
         condition: service_healthy
     read_only: true
     tmpfs: [/tmp]

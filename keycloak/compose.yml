@@ -25,6 +25,7 @@ services:
       KC_HTTP_RELATIVE_PATH: ${KC_HTTP_RELATIVE_PATH:-/}
       KC_HOSTNAME: ${KC_HOSTNAME:-http://localhost:8180}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"             # HKA-161: /health/ready auf Port 9000 (Healthcheck unten); start-dev baut beim Start
       KC_PROXY_HEADERS: xforwarded          # VM: nginx setzt X-Forwarded-*; lokal ohne Wirkung (nur Loopback)
       AD_ENABLED: ${AD_ENABLED:-false}
       AD_URL: ${AD_URL:-}
@@ -46,6 +47,18 @@ services:
     ports:
       - "127.0.0.1:8180:8080"
     networks: [identity, keycloak-port]
+    # HKA-161: "healthy" erst, wenn Keycloak bedient (/health/ready auf dem Management-Port 9000, nur im Container,
+    # kein Hostport, kein Secret). Das Image hat kein curl: bash und /dev/tcp. Geprüft wird die Statuszeile (200),
+    # nicht nur der Verbindungsaufbau; "503" (noch nicht bereit) und abgelehnte Verbindung sind Fehlschläge.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -t 2 -r status <&3 && [[ $$status == 'HTTP/1.1 200'* ]]"
+      interval: 3s
+      timeout: 3s
+      retries: 40
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped
