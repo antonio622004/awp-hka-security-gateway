@@ -144,9 +144,19 @@ Standardwerte aus `gateway/compose.yml` (lokal); die VM überschreibt sie in `vm
 | `GW_SESSION_SECONDS` / `GW_SESSION_IDLE_SECONDS` | höchstens / Leerlauf | 8 h / 30 min |
 | `GW_ASSERTION_SECONDS` | Laufzeit einer Assertion | 60 s |
 | `GW_DEMO_ENABLED` | Testendpunkt `/demo` | `false` |
+| `GW_MAX_INFLIGHT` / `GW_QUEUE_SECONDS` | gleichzeitige Anfragen / längste Wartezeit auf einen Platz (höchstens 4 s). Wer keinen Platz bekommt, erhält die 503-Seite mit `Retry-After: 2`; `/healthz` zählt nicht mit | 256 / 2 s |
+| `GW_LOG_LEVEL` | Log-Stufe (loguru): `INFO`, `DEBUG` schreibt eine Zeile je Anfrage | `INFO` |
 | `GW_ROLES_FILE`, `GW_ROLE_VOCABULARY` | Zuordnung IdP-Claims → Rollen (`roles.yml` aus dem Portal), erlaubte Rollen | fest |
 | `GW_PORTAL_UPSTREAM`, `GW_REGISTRY_URL`, `GW_APP_UPSTREAM` | Portal und Apps intern | `http://backend:8000`, `http://app-{slug}:8080` |
 | `*_SOURCE` in `.env` | Pfade der Secret-Dateien und von `roles.yml` auf dem Host | – |
+
+**Last (HKA-163, lokal gemessen, ein Prozess, Nutzer sehen `/` und `/me`):** Bis 1000 gleichzeitige Personen p95 unter
+100 ms ohne Fehler (800: 20 ms, 1000: 39 ms). Die Grenze liegt bei etwa 250 Anfragen je Sekunde und einem Prozess; darüber
+beantwortet das Gateway die Überzahl nach höchstens 2 s mit der 503-Seite statt sie in eine Schlange zu stellen (bis 1500
+Personen höchstens 3,6 s). Offene Dateien: das Limit des Containers steht auf 65536 (`ulimits.nofile` in
+`gateway/compose.yml`); mit dem Standard von 1024 brach das Gateway bei etwa 1000 Personen mit `Too many open files` ein.
+Mehrere Worker sind nicht eingerichtet: Zustand je Prozess (u. a. der Entwicklungsschlüssel von `assertion_keys.py`)
+müsste dafür zuerst geprüft werden.
 
 Produktions-Cookies heißen `__Host-hka_gateway_sid` / `__Host-hka_gateway_login` / `__Host-hka_gateway_lang`
 (Secure, HttpOnly, SameSite=Lax, Path=/). Signierschlüssel werden nie spontan erzeugt; ohne lesbaren Schlüssel startet der

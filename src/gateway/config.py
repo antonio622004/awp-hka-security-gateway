@@ -86,6 +86,8 @@ class Settings:
     apps: AppsConfig | None = None
     portal_upstream: str | None = None
     internal_hosts: tuple[str, ...] = ()
+    max_inflight: int = 256
+    queue_seconds: float = 2.0
     adapter_url: str | None = None
 
     def __post_init__(self):
@@ -123,6 +125,8 @@ class Settings:
             raise ConfigError("__Host- cookies require Secure")
         if not 1 <= self.session_seconds <= 86400 or not 1 <= self.assertion_seconds <= 300:
             raise ConfigError("Invalid session/assertion lifetime")
+        if not 1 <= self.max_inflight <= 100000 or not 0 <= self.queue_seconds <= 4:
+            raise ConfigError("Invalid overload limits (queue time at most 4 s, so waiting requests end within 5 s)")
         if not 1 <= self.idle_seconds <= 86400:
             raise ConfigError("Invalid session idle timeout")
         if not 0 <= self.touch_min_interval_seconds < self.idle_seconds:
@@ -193,6 +197,8 @@ class Settings:
             apps=AppsConfig(os.environ["GW_APP_UPSTREAM"]) if os.environ.get("GW_APP_UPSTREAM") else None,
             portal_upstream=os.environ.get("GW_PORTAL_UPSTREAM"),
             internal_hosts=tuple(h.strip() for h in os.environ.get("GW_INTERNAL_HOSTS", "").split(",") if h.strip()),
+            max_inflight=int(os.environ.get("GW_MAX_INFLIGHT", "256")),
+            queue_seconds=float(os.environ.get("GW_QUEUE_SECONDS", "2")),
             registry_url=os.environ.get("GW_REGISTRY_URL"),
             adapter_url=os.environ.get("GW_ADAPTER_URL"),
             registry_token_file=optional_path("GW_REGISTRY_SERVICE_TOKEN_FILE"),
