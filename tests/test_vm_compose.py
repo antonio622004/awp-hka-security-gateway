@@ -68,6 +68,15 @@ class VmComposeTests(unittest.TestCase):
         self.assertEqual(members(self.document, 'portal'), {'gateway', 'backend'})
         self.assertEqual(self.document['networks']['apps']['name'], 'hka-portal-apps')
 
+    def test_gateway_gets_a_file_limit_above_the_docker_default(self):
+        """HKA-163: Mit 1024 offenen Dateien brach das Gateway bei etwa 1000 Personen ein."""
+        nofile = self.services['gateway']['ulimits']['nofile']
+        self.assertGreaterEqual(nofile['soft'], 16384)
+        self.assertGreaterEqual(nofile['hard'], nofile['soft'])
+        environment = self.services['gateway']['environment']
+        self.assertEqual(environment['GW_LOG_LEVEL'], 'INFO')
+        self.assertEqual((environment['GW_MAX_INFLIGHT'], environment['GW_QUEUE_SECONDS']), ('256', '2'))
+
     def test_vm_values_fit_portal_config_and_portal_deploy(self):
         values = env_example()
         portal = yaml.safe_load((PORTAL / 'dev/gateway.vm.yml').read_text())
