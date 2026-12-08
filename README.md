@@ -168,6 +168,21 @@ Das Gateway entfernt Cookies auf dem Weg zu Portal und Apps. Darum speichert es 
   (`locales=de,en`, `messages_en.properties`) haben beide Sprachen.
 - Die Bestätigungsseite von `GET /logout` gibt es in beiden Sprachen.
 
+## Fehlerseiten (HKA-142)
+
+Bei 401, 403, 404 und 503 liefert das Gateway an Browser eine Seite im HKA-Design (`error_pages.py`), sonst weiter
+`application/problem+json`:
+
+- HTML nur, wenn der `Accept`-Header `text/html` enthält (wie im SDK). `application/json` und `*/*` bekommen JSON.
+  Alle anderen Statuscodes bleiben JSON.
+- Die Seite zeigt nur Status, einen festen Text in der Sprache der Anfrage (siehe oben) und die Fehlernummer
+  (`X-Request-Id`). Die Ausnahme selbst, Hostnamen und Tokens erscheinen nie. Sie braucht weder Redis noch eine Sitzung.
+  Schlägt das Erzeugen fehl, kommt das JSON.
+- Stylesheet und Schriften liefert das Gateway unter `/_gateway/kit/` aus (feste Dateiliste, ohne Anmeldung). Es sind
+  die Dateien aus `keycloak/theme-kit/` (Aktualisierung: `make keycloak-theme-update`); das Image enthält sie unter
+  `/app/kit` (`GW_KIT_DIR`). Nur diese Antworten erlauben `style-src 'self'; font-src 'self'`; die übrigen behalten
+  `default-src 'none'`. Der Pfad `/_gateway/` gehört dem Gateway und wird nicht ans Portal weitergegeben.
+
 ## Assertionvertrag
 
 `/.well-known/jwks.json` liefert die öffentlichen RSA-Schlüssel (aktuell sowie optional nächster/vorheriger)

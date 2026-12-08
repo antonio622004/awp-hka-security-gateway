@@ -55,7 +55,8 @@ class LoginService:
         :param language: Sprache der Anmeldeseite (``de`` oder ``en``)
         :return: Redirect-Ziel und Transaktions-ID
         :rtype: StartedLogin
-        :raises LoginFailedError: Falls der IdP nicht erreichbar ist
+        :raises OidcError: Falls der IdP nicht antwortet; die App antwortet dann mit 503 (HKA-160), nicht mit der
+            Weiterleitung auf eine tote Adresse und nicht mit 400 „Login failed“ (die Person kann nichts dafür)
         """
         lid: Final = secrets.token_urlsafe(16)
         state: Final = secrets.token_urlsafe(16)
@@ -67,7 +68,8 @@ class LoginService:
                 state=state, nonce=nonce, verifier=verifier, ui_locales=language
             )
         except OidcError as exc:
-            raise self._failed(f"discovery: {exc}") from exc
+            logger.warning("login_unavailable reason={}", exc)
+            raise
         self.login_store.put(lid, {"state": state, "nonce": nonce, "verifier": verifier, "next": target})
         logger.debug("next={}", target)
         return StartedLogin(url=url, lid=lid)

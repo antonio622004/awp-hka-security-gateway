@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from redis import Redis
 from redis.exceptions import RedisError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -33,6 +33,7 @@ from .exceptions import LoginFailedError, LoginRequiredError, NotFoundError, For
 from .registry_client import RegistryClient, RegistryUnavailableError
 from .redirects import login_url, sanitize_return
 from .language import COOKIE_MAX_AGE, LANGUAGES, pick_language
+from . import error_pages
 from .proxy import AppProxy, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
@@ -114,13 +115,23 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         if getattr(request.state, "portal_forwarded", False) or getattr(request.state, "app_forwarded", False):
             response.headers["Referrer-Policy"] = "same-origin"
             response.headers.setdefault("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
-        else:
+        elif "Content-Security-Policy" not in response.headers:  # Fehlerseiten setzen ihre eigene (HKA-142)
             response.headers["Content-Security-Policy"] = "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
         log.info(json.dumps({"event": "request", "request_id": request.state.request_id,
                              "method": request.method, "path": request.url.path, "status": response.status_code}))
         return response
 
     def problem(request, status, title):
+        # Browser (Accept: text/html) bekommen bei 401, 403, 404 und 503 eine Seite im HKA-Design (HKA-142).
+        if status in error_pages.ERROR_STATUSES and "text/html" in request.headers.get("accept", ""):
+            try:
+                page = error_pages.render(status, language_of(request), getattr(request.state, "request_id", None))
+            except Exception:  # die JSON-Antwort ist besser als ein zweiter Fehler
+                page = None
+            if page is not None:
+                return HTMLResponse(page, status_code=status, headers={
+                    "Cache-Control": "no-store", "Content-Language": language_of(request),
+                    "Content-Security-Policy": error_pages.CONTENT_SECURITY_POLICY})
         return JSONResponse({"type": f"urn:hka:gateway:{status}", "title": title, "status": status,
                              "request_id": getattr(request.state, "request_id", None)},
                             status_code=status, media_type="application/problem+json",
@@ -270,6 +281,15 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     def connect_unknown(rest: str):
         # /connect gehört dem Gateway; Unbekanntes nicht ans Portal weiterreichen.
         raise HTTPException(404, "Not found")
+
+    @app.get("/_gateway/kit/{name:path}", include_in_schema=False)
+    def kit_file(name: str):
+        """Stylesheet und Schriften der Fehlerseiten (HKA-142): nur die bekannten Dateien, ohne Anmeldung."""
+        media_type = error_pages.KIT_FILES.get(name)
+        path = error_pages.KIT_DIR / name
+        if media_type is None or not path.is_file():
+            raise HTTPException(404, "Not found")
+        return FileResponse(path, media_type=media_type, headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get("/healthz")
     def health():
