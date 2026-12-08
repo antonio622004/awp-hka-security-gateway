@@ -148,8 +148,15 @@ Achtung: Keycloak hatte kein Volume. Was in seiner Konsole von Hand geändert wu
 cd ~/awp/awp-hka-security-gateway
 sudo docker compose -f vm/compose.yml config --quiet && echo ok
 sudo docker compose -f vm/compose.yml up -d --no-build
-sudo docker compose -f vm/compose.yml ps     # gateway und adapter "healthy"; Keycloak braucht 30–60 s
+sudo docker compose -f vm/compose.yml ps     # alle fünf "healthy"; Keycloak braucht 30–60 s
 ```
+
+Das Gateway startet erst, wenn Redis, Keycloak und das Portal-Backend „healthy“ sind (HKA-161, `depends_on`). Bleibt eines
+`starting` oder wird `unhealthy`, bleibt das Gateway aus und `up` meldet es. Dann dessen Log lesen
+(`sudo docker compose -f vm/compose.yml logs keycloak backend`). Keycloak antwortet auf `/health/ready` am Management-Port 9000
+(nur im Container, kein Hostport); `KC_HEALTH_ENABLED` setzt die Compose-Datei, das Image muss dafür nicht neu gebaut werden.
+Das Portal-Backend braucht einen Stand mit Healthcheck (Compose-Datei im Portal-Repository, HKA-161), sonst bricht `up` ab:
+„dependency failed to start: container … has no healthcheck configured“.
 
 Apps in das neue Netz umhängen (je App; der Containername `app-<slug>` bleibt der Hostname):
 
