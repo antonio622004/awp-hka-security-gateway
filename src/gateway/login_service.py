@@ -58,7 +58,8 @@ class LoginService:
         :param lokal: Ohne ``GW_IDP_HINT`` anmelden, also über die Anmeldemaske von Keycloak (HKA-128, Notfall-Login)
         :return: Redirect-Ziel und Transaktions-ID
         :rtype: StartedLogin
-        :raises LoginFailedError: Falls der IdP nicht erreichbar ist
+        :raises OidcError: Falls der IdP nicht antwortet; die App antwortet dann mit 503 (HKA-160), nicht mit der
+            Weiterleitung auf eine tote Adresse und nicht mit 400 „Login failed“ (die Person kann nichts dafür)
         """
         lid: Final = secrets.token_urlsafe(16)
         state: Final = secrets.token_urlsafe(16)
@@ -71,7 +72,8 @@ class LoginService:
                 idp_hint=None if lokal else self.idp_hint,
             )
         except OidcError as exc:
-            raise self._failed(f"discovery: {exc}") from exc
+            logger.warning("login_unavailable reason={}", exc)
+            raise
         self.login_store.put(lid, {"state": state, "nonce": nonce, "verifier": verifier, "next": target})
         logger.debug("next={}", target)
         return StartedLogin(url=url, lid=lid)
