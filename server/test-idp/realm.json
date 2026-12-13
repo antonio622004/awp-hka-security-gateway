@@ -1,0 +1,134 @@
+{
+  "realm": "shib-test",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "clients": [
+    {
+      "clientId": "http://localhost:8180/realms/hka",
+      "name": "Portal (Keycloak hka als SP)",
+      "protocol": "saml",
+      "enabled": true,
+      "frontchannelLogout": true,
+      "redirectUris": [
+        "http://localhost:8180/realms/hka/broker/hka-shibboleth/endpoint",
+        "http://localhost:8180/realms/hka/broker/hka-shibboleth/endpoint/*"
+      ],
+      "attributes": {
+        "saml.authnstatement": "true",
+        "saml.server.signature": "true",
+        "saml.assertion.signature": "true",
+        "saml.client.signature": "false",
+        "saml_force_name_id_format": "true",
+        "saml_name_id_format": "persistent",
+        "saml_assertion_consumer_url_post": "http://localhost:8180/realms/hka/broker/hka-shibboleth/endpoint",
+        "saml_single_logout_service_url_post": "http://localhost:8180/realms/hka/broker/hka-shibboleth/endpoint",
+        "saml_single_logout_service_url_redirect": "http://localhost:8180/realms/hka/broker/hka-shibboleth/endpoint"
+      },
+      "protocolMappers": [
+        {
+          "name": "uid",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": {
+            "user.attribute": "username",
+            "attribute.name": "uid",
+            "attribute.nameformat": "Basic"
+          }
+        },
+        {
+          "name": "eduPersonAffiliation",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-attribute-mapper",
+          "config": {
+            "user.attribute": "eduPersonAffiliation",
+            "attribute.name": "eduPersonAffiliation",
+            "attribute.nameformat": "Basic"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alexandru",
+      "enabled": true,
+      "firstName": "Alexandru",
+      "lastName": "Tatar",
+      "email": "alexandru@test-idp.test",
+      "emailVerified": true,
+      "attributes": {
+        "eduPersonAffiliation": [
+          "student"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "alexandru",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "neumann",
+      "enabled": true,
+      "firstName": "Rainer",
+      "lastName": "Neumann",
+      "email": "neumann@test-idp.test",
+      "emailVerified": true,
+      "attributes": {
+        "eduPersonAffiliation": [
+          "faculty"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "neumann",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "lehrbeauftragte",
+      "enabled": true,
+      "firstName": "Lena",
+      "lastName": "Lehrbeauftragte",
+      "email": "lehrbeauftragte@test-idp.test",
+      "emailVerified": true,
+      "attributes": {
+        "eduPersonAffiliation": [
+          "employee"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "lehrbeauftragte",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "unbekannt",
+      "enabled": true,
+      "firstName": "Unbekannt",
+      "lastName": "Person",
+      "email": "unbekannt@test-idp.test",
+      "emailVerified": true,
+      "attributes": {
+        "eduPersonAffiliation": [
+          "student"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "unbekannt",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 
@@ -22,6 +23,13 @@ class OidcConfig:
     scopes: tuple[str, ...] = ("openid", "profile", "email")
     id_token_algs: tuple[str, ...] = ("RS256", "ES256")
     clock_leeway_seconds: int = 60
+    # Alias eines Identity Providers in Keycloak (GW_IDP_HINT, HKA-128): Die Anmeldung geht direkt dorthin
+    # (kc_idp_hint) statt zur Anmeldemaske. /login?lokal lässt den Hinweis weg (Notfall-Admins, Testpersonen).
+    idp_hint: str | None = None
+
+
+# Aliase in Keycloak: Kleinbuchstaben, Ziffern und Bindestrich (z. B. hka-shibboleth)
+IDP_ALIAS = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -135,6 +143,8 @@ class Settings:
             raise ConfigError("OIDC callback must belong to the configured gateway")
         if self.oidc.post_logout_redirect_uri != self.public_url.rstrip("/") + "/":
             raise ConfigError("Logout return must belong to the configured gateway")
+        if self.oidc.idp_hint is not None and not IDP_ALIAS.fullmatch(self.oidc.idp_hint):
+            raise ConfigError("GW_IDP_HINT must be the alias of an identity provider (a-z, 0-9, -)")
 
     @classmethod
     def from_env(cls):
@@ -170,6 +180,7 @@ class Settings:
                 post_logout_redirect_uri=public + "/",
                 id_token_algs=tuple(os.environ.get("GW_OIDC_ID_TOKEN_ALGS", "RS256,ES256").split(",")),
                 clock_leeway_seconds=int(os.environ.get("GW_OIDC_CLOCK_LEEWAY_SECONDS", "60")),
+                idp_hint=os.environ.get("GW_IDP_HINT") or None,
             ),
             signing_key=Path(os.environ["GW_SIGNING_KEY_FILE"]),
             redis_url=os.environ.get("GW_REDIS_URL", "redis://redis:6379/0"),
