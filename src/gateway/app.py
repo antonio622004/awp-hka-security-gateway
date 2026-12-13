@@ -41,6 +41,9 @@ from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
 
 log = logging.getLogger("gateway.access")
 
+# CSP des Gateways für Portal- und App-Seiten
+PAGE_CSP = "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
 # Abmelde-Bestätigung ohne CSRF-Token im SDK-Dialog: Überschrift und Knopf je Sprache (HKA-101)
 LOGOUT_TEXTS = {"de": ("Abmelden", "Sitzung beenden"), "en": ("Log out", "End session")}
 
@@ -112,9 +115,19 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             "same-origin" if request.method == "GET" and request.url.path == "/logout" else "no-referrer"
         )
         response.headers.setdefault("Cache-Control", "no-store")
-        if getattr(request.state, "portal_forwarded", False) or getattr(request.state, "app_forwarded", False):
+        if getattr(request.state, "app_forwarded", False):
+            # Apps: Die CSP des Gateways gilt immer. Eigene CSP-Kopfzeilen der App bleiben zusätzlich erhalten; der
+            # Browser wendet alle an, eine App kann die Regeln also nur verschärfen, nie ersetzen.
             response.headers["Referrer-Policy"] = "same-origin"
-            response.headers.setdefault("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+            own = response.headers.getlist("Content-Security-Policy")
+            if own:
+                del response.headers["Content-Security-Policy"]
+            response.headers["Content-Security-Policy"] = PAGE_CSP
+            for value in own:
+                response.headers.append("Content-Security-Policy", value)
+        elif getattr(request.state, "portal_forwarded", False):
+            response.headers["Referrer-Policy"] = "same-origin"
+            response.headers.setdefault("Content-Security-Policy", PAGE_CSP)
         elif "Content-Security-Policy" not in response.headers:  # Fehlerseiten setzen ihre eigene (HKA-142)
             response.headers["Content-Security-Policy"] = "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
         log.info(json.dumps({"event": "request", "request_id": request.state.request_id,
