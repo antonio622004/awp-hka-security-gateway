@@ -406,7 +406,21 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         sessions.delete(session.sid)
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
-        response = RedirectResponse(url or "/", status_code=303)
+        page = None
+        if url and "text/html" in request.headers.get("accept", ""):
+            # Browser: Seite mit Weiterleitung zum IdP statt 303. Ein 303 aus dem Formular prüft der Browser gegen
+            # form-action 'self' und bricht ihn ab, wenn der IdP auf einer anderen Herkunft liegt; die Sitzung beim
+            # IdP bliebe dann bestehen und die nächste Anmeldung liefe ohne Passwort durch.
+            try:
+                page = error_pages.render_logout(language_of(request), url)
+            except Exception:  # dann wenigstens der 303 wie bisher
+                page = None
+        if page is not None:
+            response = HTMLResponse(page, headers={
+                "Cache-Control": "no-store", "Content-Language": language_of(request),
+                "Content-Security-Policy": error_pages.CONTENT_SECURITY_POLICY})
+        else:
+            response = RedirectResponse(url or "/", status_code=303)
         response.delete_cookie(settings.cookie_name, path="/", secure=settings.cookie_secure,
                                httponly=True, samesite="lax")
         return response
