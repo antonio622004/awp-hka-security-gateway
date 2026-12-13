@@ -127,7 +127,10 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
 
     def problem(request, status, title):
         # Browser (Accept: text/html) bekommen bei 401, 403, 404 und 503 eine Seite im HKA-Design (HKA-142).
-        if status in error_pages.ERROR_STATUSES and "text/html" in request.headers.get("accept", ""):
+        # Ausnahme (HKA-132): 403 auf der App-Route bleibt für fetch() und API-Aufrufe JSON, auch mit text/html.
+        app_api_403 = status == 403 and getattr(request.state, "app_api_call", False)
+        if (status in error_pages.ERROR_STATUSES and "text/html" in request.headers.get("accept", "")
+                and not app_api_403):
             try:
                 page = error_pages.render(status, language_of(request), getattr(request.state, "request_id", None))
             except Exception:  # die JSON-Antwort ist besser als ein zweiter Fehler
@@ -224,7 +227,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         status_page = path.rstrip("/") == "status"
         # App-Seite ohne Rolle (HKA-132): Lädt der Browser eine Seite, kommt die 403-Seite des Portals ("Kein
         # Zugriff"); API-Aufrufe bekommen weiter JSON 403.
-        page_request = portal_proxy is not None and is_page_request(request)
+        request.state.app_api_call = not is_page_request(request)
+        page_request = portal_proxy is not None and not request.state.app_api_call
         denied = []
 
         def authorize():

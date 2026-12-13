@@ -659,9 +659,11 @@ def test_hka132_app_page_with_role_is_forwarded_for_browsers(status_routed):
     assert len(to_app) == 1 and to_portal == []
 
 
-def test_hka132_without_portal_upstream_browser_also_gets_json_403(routed):
+def test_hka132_without_portal_upstream_browser_gets_the_gateway_403_page(routed):
+    # Ohne Portal keine Seite "Kein Zugriff" im Rahmen; der Browser bekommt die 403-Seite des Gateways (HKA-142).
     client, _app, _cfg, _redis, policy, _lookups, forwarded, _now = routed
     policy['value']['roles'] = ['employee']
     response = client.get('/apps/noten/', headers=BROWSER_PAGE)
-    assert response.status_code == 403 and response.json()['title'] == 'App access denied'
+    assert response.status_code == 403 and response.headers['content-type'].startswith('text/html')
+    assert 'Fehler 403' in response.text and 'href="/_gateway/kit/kit.css"' in response.text
     assert forwarded == []
