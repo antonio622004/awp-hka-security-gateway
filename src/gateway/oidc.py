@@ -60,13 +60,16 @@ class OidcClient:
     def close(self) -> None:
         self._http.close()
 
-    def authorization_url(self, *, state: str, nonce: str, verifier: str, ui_locales: str | None = None) -> str:
+    def authorization_url(self, *, state: str, nonce: str, verifier: str, ui_locales: str | None = None,
+                          idp_hint: str | None = None) -> str:
         """Adresse beim IdP für den Start der Anmeldung (Authorization Code mit PKCE).
 
         :param state: Zufälliger State
         :param nonce: Zufällige Nonce
         :param verifier: PKCE-Verifier; gesendet wird die Challenge
         :param ui_locales: Sprache der Anmeldeseite (``de`` oder ``en``), ``None`` lässt dem IdP die Wahl
+        :param idp_hint: Alias eines Identity Providers in Keycloak (``kc_idp_hint``, HKA-128): direkt dorthin statt
+            zur Anmeldemaske; ``None`` zeigt die Maske
         :return: Adresse des Authorization-Endpoints mit Query
         :rtype: str
         :raises OidcError: Falls die Discovery fehlschlägt
@@ -83,6 +86,8 @@ class OidcClient:
         }
         if ui_locales:
             params["ui_locales"] = ui_locales
+        if idp_hint:
+            params["kc_idp_hint"] = idp_hint
         query = urlencode(params)
         return f"{self._discover()['authorization_endpoint']}?{query}"
 
