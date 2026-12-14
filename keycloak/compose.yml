@@ -63,6 +63,8 @@ services:
     # HKA-161: "healthy" erst, wenn Keycloak bedient (/health/ready auf dem Management-Port 9000, nur im Container,
     # kein Hostport, kein Secret). Das Image hat kein curl: bash und /dev/tcp. Geprüft wird die Statuszeile (200),
     # nicht nur der Verbindungsaufbau; "503" (noch nicht bereit) und abgelehnte Verbindung sind Fehlschläge.
+    # start_period: Beim ersten Start (Realm-Import, auf der VM 30–60 s) zählen Fehlschläge 180 s lang nicht; der erste
+    # Erfolg macht sofort "healthy". Danach reichen 5 Fehlschläge in Folge (etwa 15 s) für "unhealthy".
     healthcheck:
       test:
         - CMD
@@ -71,7 +73,8 @@ services:
         - "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -t 2 -r status <&3 && [[ $$status == 'HTTP/1.1 200'* ]]"
       interval: 3s
       timeout: 3s
-      retries: 40
+      start_period: 180s
+      retries: 5
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped

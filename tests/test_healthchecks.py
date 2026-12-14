@@ -28,7 +28,15 @@ class KeycloakCheckTests(unittest.TestCase):
         compose = yaml.safe_load((ROOT / 'keycloak/compose.yml').read_text())['services']['keycloak']
         self.assertEqual(compose['environment']['KC_HEALTH_ENABLED'], 'true')
         self.assertEqual(compose['healthcheck']['interval'], '3s')
-        self.assertGreaterEqual(compose['healthcheck']['retries'], 20)  # Start dauert bis zu 15 s, nicht "unhealthy" dabei
+
+    def test_slow_first_start_is_covered_by_start_period_not_by_retries(self):
+        check = yaml.safe_load((ROOT / 'keycloak/compose.yml').read_text())['services']['keycloak']['healthcheck']
+        start_period = check['start_period']
+        self.assertRegex(start_period, r'^\d+s$')
+        # Erster Start mit Realm-Import auf der VM 30–60 s (docs/vm.md): so lange zählen Fehlschläge nicht
+        self.assertGreaterEqual(int(start_period[:-1]), 120)
+        # Danach wird ein ausgefallenes Keycloak schnell "unhealthy" (höchstens 10 × 3 s), nicht erst nach 2 Minuten
+        self.assertLessEqual(check['retries'], 10)
 
     def test_check_publishes_no_port_and_needs_no_secret(self):
         compose = yaml.safe_load((ROOT / 'keycloak/compose.yml').read_text())['services']['keycloak']

@@ -155,6 +155,8 @@ Das Gateway startet erst, wenn Redis, Keycloak und das Portal-Backend „healthy
 `starting` oder wird `unhealthy`, bleibt das Gateway aus und `up` meldet es. Dann dessen Log lesen
 (`sudo docker compose -f vm/compose.yml logs keycloak backend`). Keycloak antwortet auf `/health/ready` am Management-Port 9000
 (nur im Container, kein Hostport); `KC_HEALTH_ENABLED` setzt die Compose-Datei, das Image muss dafür nicht neu gebaut werden.
+Für den ersten Start hat Keycloak 180 s (`start_period`): so lange zählen Fehlschläge nicht, die erste Antwort macht es sofort
+„healthy“. Danach gilt es nach 5 Fehlschlägen in Folge (etwa 15 s) als „unhealthy“.
 Das Portal-Backend braucht einen Stand mit Healthcheck (Compose-Datei im Portal-Repository, HKA-161), sonst bricht `up` ab:
 „dependency failed to start: container … has no healthcheck configured“.
 
