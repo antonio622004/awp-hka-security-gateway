@@ -1,5 +1,6 @@
-"""Raumzeit-Token als Datei (RAUMZEIT_TOKEN_SOURCE): Vorlagen nennen die Zeile nur auskommentiert, mit Rechten wie die
-anderen Secrets; RAUMZEIT_TOKEN bleibt in vm/.env.example nur als Übergang (Testwert der Simulation)."""
+"""Raumzeit-Token als Datei (RAUMZEIT_TOKEN_SOURCE): auf der VM aktiv unter /srv/portal/gateway/secrets/ wie die anderen
+Secrets, lokal (server/) nur auskommentiert, damit der Platzhalter des Adapters gilt; RAUMZEIT_TOKEN bleibt in
+vm/.env.example nur als Übergang für ältere Adapter-Images (Testwert der Simulation)."""
 import re
 import tempfile
 import unittest
@@ -21,15 +22,16 @@ def active_keys(path: Path) -> dict[str, str]:
 
 
 class RaumzeitTokenTemplates(unittest.TestCase):
-    def test_source_only_commented(self):
-        # Aktiv gesetzt bräche "up", solange die Datei fehlt; ältere Adapter-Images kennen die Datei nicht.
-        for path in TEMPLATES:
-            self.assertNotIn('RAUMZEIT_TOKEN_SOURCE', active_keys(path), path)
-            self.assertRegex(path.read_text(encoding='utf-8'), re.compile(r'^# RAUMZEIT_TOKEN_SOURCE=\S+', re.M))
+    def test_server_source_only_commented(self):
+        # Lokal bleibt die Zeile aus: Compose bindet dann den leeren Platzhalter des Adapters ein.
+        path = ROOT / 'server/.env.example'
+        self.assertNotIn('RAUMZEIT_TOKEN_SOURCE', active_keys(path))
+        self.assertRegex(path.read_text(encoding='utf-8'), re.compile(r'^# RAUMZEIT_TOKEN_SOURCE=\S+', re.M))
 
-    def test_vm_path_under_gateway_secrets(self):
-        text = (ROOT / 'vm/.env.example').read_text(encoding='utf-8')
-        self.assertIn('# RAUMZEIT_TOKEN_SOURCE=/srv/portal/gateway/secrets/raumzeit-token', text)
+    def test_vm_source_active_under_gateway_secrets(self):
+        values = active_keys(ROOT / 'vm/.env.example')
+        self.assertEqual(values['RAUMZEIT_TOKEN_SOURCE'], '/srv/portal/gateway/secrets/raumzeit-token')
+        self.assertEqual(values['RAUMZEIT_TOKEN'], 'sim-dev-raumzeit-token')  # Übergang für ältere Images
 
     def test_permissions_like_other_secrets_and_transition(self):
         for path in TEMPLATES:
