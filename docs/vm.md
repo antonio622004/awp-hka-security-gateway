@@ -26,6 +26,8 @@ Rechner: make vm-check, make vm-images ─► build/hka-vm-images.tar.gz ┐
   `portal-deploy` Manifeste mit einem alten Image (Abschnitt 5).
 - **`bwsync-credentials.key` ist nötig:** Ohne ihn startet der Adapter nicht. Einmal anlegen, nie ersetzen, sobald
   bwSync-Zugänge gespeichert sind (Abschnitt 3).
+- **`raumzeit-token` ist nötig,** sobald `RAUMZEIT_TOKEN_SOURCE` in `vm/.env` steht (die Vorlage setzt es): Ohne die
+  Datei startet der Stack nicht (Abschnitt 3).
 
 ## Ordnerstruktur auf der VM
 
@@ -46,7 +48,7 @@ Rechner: make vm-check, make vm-images ─► build/hka-vm-images.tar.gz ┐
 └── gateway/
     ├── roles.yml                           Kopie von dev/roles.yml (IdP-Claims -> Rollen)
     └── secrets/  (0700, Dateien 0444)      oidc-client-secret, signing-key.pem, registry-service-token,
-                                            bwsync-credentials.key
+                                            bwsync-credentials.key, raumzeit-token (Abschnitt 3)
 /etc/portal/deploy.env, /usr/local/sbin/portal-deploy     Apps registrieren (extras/compose/vm/deploy/README.md)
 /etc/portal/backup.env, /usr/local/sbin/hka-app-backup    Datensicherung der App-Volumes (Abschnitt 8)
 /srv/backup/apps/                                         Archive der Sicherung (root, 0700), NICHT im Portal eingehängt
@@ -126,6 +128,28 @@ sudo diff ~/awp/awp-hka-intranet-portal/dev/roles.yml /srv/portal/gateway/roles.
 
 Den Adapter-Schlüssel nie ersetzen, sobald bwSync-Zugänge gespeichert sind (sonst sind sie unlesbar). Die
 Portal-Ordner `/srv/portal/{manifests,status,registry}` gibt es schon (`extras/compose/vm/deploy/README.md`).
+
+**Raumzeit-Token als Datei.** Der Adapter liest sein Token für Raumzeit aus der Datei `RAUMZEIT_TOKEN_SOURCE`,
+nicht mehr als Wert in `vm/.env`. `vm/.env.example` setzt
+`RAUMZEIT_TOKEN_SOURCE=/srv/portal/gateway/secrets/raumzeit-token`; die Datei muss vor dem Start da sein. Mit der Simulation (`COMPOSE_PROFILES=sim`) ist ihr Inhalt der Testwert
+`sim-dev-raumzeit-token`, sonst das echte Token. `RAUMZEIT_TOKEN` bleibt als Übergang: Ein älteres Adapter-Image
+kennt die Datei nicht und nimmt diesen Wert, ein neueres nimmt die Datei. Rechte wie die anderen Secrets: `0444` im
+Ordner `0700` (der Adapter läuft als UID 10001, eine Datei `0600` von root könnte er nicht lesen). Das Token wird
+nicht angezeigt:
+
+```bash
+cd /srv/portal/gateway/secrets
+sudo test -e raumzeit-token || { read -rsp 'Raumzeit-Token: ' T; echo; printf '%s' "$T" \
+  | sudo tee raumzeit-token >/dev/null; unset T; sudo chmod 0444 raumzeit-token; }
+cd ~/awp/awp-hka-security-gateway
+```
+
+Eine `vm/.env` ohne `RAUMZEIT_TOKEN_SOURCE` läuft unverändert weiter (Platzhalter aus dem Adapter-Repository,
+`RAUMZEIT_TOKEN` gilt). Umstellen: Datei anlegen, in `vm/.env` die Zeile
+`RAUMZEIT_TOKEN_SOURCE=/srv/portal/gateway/secrets/raumzeit-token` setzen, `RAUMZEIT_TOKEN` erst löschen, wenn das
+Adapter-Image `RAUMZEIT_TOKEN_FILE` kennt, dann starten wie in Abschnitt 5. Der Adapter liest die Datei nur beim Start: Nach einem
+neuen Token (Datei ersetzen, wieder `0444`) `sudo docker compose -f vm/compose.yml restart adapter`. Im Log steht nur,
+woher das Token kommt (`Raumzeit token: file`), nie das Token.
 
 ## 4. Alte Container stoppen
 
