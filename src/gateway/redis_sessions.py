@@ -14,6 +14,8 @@ import time
 from typing import Any, TYPE_CHECKING, Callable
 import logging
 
+from redis.exceptions import WatchError
+
 if TYPE_CHECKING:
     from redis import Redis
 
@@ -54,13 +56,15 @@ class RedisSessionStore:
         self._touch_min = touch_min_interval_seconds
         self._clock = clock
 
-    def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None) -> Session:
+    def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
+               refresh_token: str | None = None) -> Session:
         """Eine Session anlegen und im Set des Benutzers vermerken.
 
         :param sub: Subject des IdP
         :param name: Anzeigename
         :param roles: Rollen
         :param id_token: ID-Token des IdP für die Abmeldung beim IdP
+        :param refresh_token: Refresh-Token des IdP zum Neulesen der Rollen (HKA-132)
         :return: Die neue Session
         :rtype: Session
         """
@@ -73,14 +77,17 @@ class RedisSessionStore:
             csrf=secrets.token_urlsafe(16),
             id_token=id_token,
             expires_at=now + self._absolute,
+            refresh_token=refresh_token,
+            roles_at=now,
         )
         key = f"{PREFIX}sess:{session.sid}"
         user_key = _user_key(sub)
         with self._redis.pipeline() as pipe:
             pipe.hset(key, mapping={
                 "sub": sub, "name": name, "roles": json.dumps(sorted(roles)),
-                "csrf": session.csrf, "created": now, "last_seen": now,
+                "csrf": session.csrf, "created": now, "last_seen": now, "roles_at": now,
                 **({"id_token": id_token} if id_token else {}),
+                **({"refresh_token": refresh_token} if refresh_token else {}),
             })
             pipe.expire(key, self._idle)
             pipe.sadd(user_key, session.sid)
@@ -122,7 +129,65 @@ class RedisSessionStore:
             csrf=data["csrf"],
             id_token=data.get("id_token"),
             expires_at=int(data["created"]) + self._absolute,
+            refresh_token=data.get("refresh_token"),
+            roles_at=int(data.get("roles_at", 0)),  # Sessions von vor HKA-132: 0, also sofort neu lesen
         )
+
+    def update_roles(self, sid: str, *, read_at: int, roles: frozenset[str], roles_at: int, id_token: str,
+                     refresh_token: str) -> bool:
+        """Neu gelesene Rollen und die neuen Token in eine bestehende Session schreiben (HKA-132).
+
+        Geschrieben wird nur, wenn die Session noch existiert und ``roles_at`` noch ``read_at`` ist. Hat ein paralleler
+        Request die Rollen schon neu gelesen, bleibt sein Ergebnis stehen (beide sind frisch). Eine inzwischen gelöschte
+        Session (Abmelden, Ablauf) wird nie als Rest-Hash wieder angelegt. WATCH/MULTI statt Lua, damit es auch mit
+        fakeredis ohne Lua läuft.
+
+        :param sid: Session-ID
+        :param read_at: ``roles_at``, das der Aufrufer gelesen hat, bevor er den IdP gefragt hat
+        :param roles: Neue Rollen
+        :param roles_at: Zeitpunkt des Neulesens
+        :param id_token: Neues ID-Token (für ``id_token_hint``)
+        :param refresh_token: Neues Refresh-Token
+        :return: ``True``, falls die Session noch existiert, ``False``, falls sie inzwischen gelöscht ist
+        :rtype: bool
+        """
+        key = f"{PREFIX}sess:{sid}"
+        with self._redis.pipeline() as pipe:
+            for _attempt in range(5):
+                try:
+                    pipe.watch(key)
+                    created, current = pipe.hmget(key, "created", "roles_at")
+                    if created is None:
+                        return False
+                    if int(current or 0) != read_at:
+                        return True
+                    pipe.multi()
+                    pipe.hset(key, mapping={"roles": json.dumps(sorted(roles)), "roles_at": roles_at,
+                                            "id_token": id_token, "refresh_token": refresh_token})
+                    pipe.execute()
+                    return True
+                except WatchError:
+                    continue  # paralleler Touch oder Refresh: noch einmal prüfen
+        # Dauernd parallel geändert: nicht schreiben. roles_at bleibt alt, der nächste Request liest neu.
+        logger.warning("role_refresh_not_stored reason=concurrent updates")
+        return True
+
+    def try_lock_refresh(self, sid: str, ttl_seconds: int) -> bool:
+        """Sperre, damit bei vielen parallelen Requests nur einer den IdP fragt (HKA-132).
+
+        :param sid: Session-ID
+        :param ttl_seconds: Spätestens dann verfällt die Sperre, auch wenn der Inhaber abbricht
+        :return: ``True``, falls dieser Aufrufer die Sperre hat
+        :rtype: bool
+        """
+        return bool(self._redis.set(f"{PREFIX}refresh:{sid}", "1", nx=True, ex=ttl_seconds))
+
+    def unlock_refresh(self, sid: str) -> None:
+        """Sperre aus :meth:`try_lock_refresh` freigeben.
+
+        :param sid: Session-ID
+        """
+        self._redis.delete(f"{PREFIX}refresh:{sid}")
 
     def delete(self, sid: str) -> None:
         """Eine Session und ihren Eintrag im Set des Benutzers löschen.
