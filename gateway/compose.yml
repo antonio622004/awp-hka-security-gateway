@@ -27,6 +27,9 @@ services:
       GW_OIDC_ISSUER: ${GW_OIDC_ISSUER:-http://localhost:8180/realms/hka}
       GW_OIDC_DISCOVERY_URL: ${GW_OIDC_DISCOVERY_URL:-http://keycloak:8080/realms/hka/.well-known/openid-configuration}
       GW_OIDC_CLIENT_ID: ${GW_OIDC_CLIENT_ID:-portal}
+      # Direkt zu Shibboleth statt zur Anmeldemaske (HKA-128): Alias des IdP, nur mit SHIB_ENABLED=true; leer = Maske.
+      # Notfall-Login über die Maske: /login?lokal
+      GW_IDP_HINT: ${GW_IDP_HINT:-}
       # Laufzeiten in Sekunden: 30 min Leerlauf, 8 h höchstens (wie früher im Portal)
       GW_SESSION_SECONDS: ${GW_SESSION_SECONDS:-28800}
       GW_SESSION_IDLE_SECONDS: ${GW_SESSION_IDLE_SECONDS:-1800}
