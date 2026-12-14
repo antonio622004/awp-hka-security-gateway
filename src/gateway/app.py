@@ -42,6 +42,9 @@ from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
 
 log = logging.getLogger("gateway.access")
 
+# CSP des Gateways für Portal- und App-Seiten
+PAGE_CSP = "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
 # Abmelde-Bestätigung ohne CSRF-Token im SDK-Dialog: Überschrift und Knopf je Sprache (HKA-101)
 LOGOUT_TEXTS = {"de": ("Abmelden", "Sitzung beenden"), "en": ("Log out", "End session")}
 
@@ -116,9 +119,19 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             "same-origin" if request.method == "GET" and request.url.path == "/logout" else "no-referrer"
         )
         response.headers.setdefault("Cache-Control", "no-store")
-        if getattr(request.state, "portal_forwarded", False) or getattr(request.state, "app_forwarded", False):
+        if getattr(request.state, "app_forwarded", False):
+            # Apps: Die CSP des Gateways gilt immer. Eigene CSP-Kopfzeilen der App bleiben zusätzlich erhalten; der
+            # Browser wendet alle an, eine App kann die Regeln also nur verschärfen, nie ersetzen.
             response.headers["Referrer-Policy"] = "same-origin"
-            response.headers.setdefault("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+            own = response.headers.getlist("Content-Security-Policy")
+            if own:
+                del response.headers["Content-Security-Policy"]
+            response.headers["Content-Security-Policy"] = PAGE_CSP
+            for value in own:
+                response.headers.append("Content-Security-Policy", value)
+        elif getattr(request.state, "portal_forwarded", False):
+            response.headers["Referrer-Policy"] = "same-origin"
+            response.headers.setdefault("Content-Security-Policy", PAGE_CSP)
         elif "Content-Security-Policy" not in response.headers:  # Fehlerseiten setzen ihre eigene (HKA-142)
             response.headers["Content-Security-Policy"] = "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
         log.info(json.dumps({"event": "request", "request_id": request.state.request_id,
@@ -424,7 +437,21 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         sessions.delete(session.sid)
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
-        response = RedirectResponse(url or "/", status_code=303)
+        page = None
+        if url and "text/html" in request.headers.get("accept", ""):
+            # Browser: Seite mit Weiterleitung zum IdP statt 303. Ein 303 aus dem Formular prüft der Browser gegen
+            # form-action 'self' und bricht ihn ab, wenn der IdP auf einer anderen Herkunft liegt; die Sitzung beim
+            # IdP bliebe dann bestehen und die nächste Anmeldung liefe ohne Passwort durch.
+            try:
+                page = error_pages.render_logout(language_of(request), url)
+            except Exception:  # dann wenigstens der 303 wie bisher
+                page = None
+        if page is not None:
+            response = HTMLResponse(page, headers={
+                "Cache-Control": "no-store", "Content-Language": language_of(request),
+                "Content-Security-Policy": error_pages.CONTENT_SECURITY_POLICY})
+        else:
+            response = RedirectResponse(url or "/", status_code=303)
         response.delete_cookie(settings.cookie_name, path="/", secure=settings.cookie_secure,
                                httponly=True, samesite="lax")
         return response
