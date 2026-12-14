@@ -184,5 +184,5 @@ def test_gateway_container_gets_a_higher_file_limit_than_the_docker_default():
     nofile = compose["services"]["gateway"]["ulimits"]["nofile"]
     assert nofile["soft"] >= 16384 and nofile["hard"] >= nofile["soft"]
     assert compose["services"]["gateway"]["environment"]["GW_LOG_LEVEL"] == "${GW_LOG_LEVEL:-INFO}"
-    env = compose["services"]["gateway"]["environment"]
-    assert env["GW_MAX_INFLIGHT"] == "${GW_MAX_INFLIGHT:-256}" and env["GW_QUEUE_SECONDS"] == "${GW_QUEUE_SECONDS:-2}"
+    gw_env = compose["services"]["gateway"]["environment"]
+    assert gw_env["GW_MAX_INFLIGHT"] == "${GW_MAX_INFLIGHT:-256}" and gw_env["GW_QUEUE_SECONDS"] == "${GW_QUEUE_SECONDS:-2}"
