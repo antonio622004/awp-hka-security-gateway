@@ -18,7 +18,12 @@ verwenden.“, standardmäßig aus.
 - Fehler (OpenBao weg, Token abgelaufen) brechen die Anmeldung nicht ab; die Person ist dann ohne Zugang angemeldet.
 - Einstellungen: `spi-authenticator-hka-zugang-form-bao-url`, `-empfaenger-url`, `-token-datei` (lokale Standards).
 
-Einrichten und prüfen: `openbao/haekchen_einrichten.sh`, dann `python3 openbao/pruefen_haekchen.py`.
+Einrichten und prüfen: `openbao/haekchen_einrichten.sh`, dann `python3 openbao/pruefen_haekchen.py` und
+`python3 openbao/pruefen_netze.py`.
+
+Netze: Keycloak ist nur in `hka-tresor` (verschlüsseln bei OpenBao, „abliefern“ beim Stub), nicht in
+`zugang-intern`. Der Stub ist in beiden; „abliefern“ nimmt er nur über `hka-tresor` an (lauscht nur dort, prüft
+zusätzlich die Absender-Adresse) und höchstens 4 KB. `zugang-intern` ist später nur Adapter ↔ Zugangsdienst.
 
 ## Bauen (ohne Internet, ohne Maven)
 
