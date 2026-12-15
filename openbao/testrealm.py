@@ -89,6 +89,13 @@ def browser_client() -> dict:
         "redirectUris": [REDIRECT], "webOrigins": [], "fullScopeAllowed": False,
         "defaultClientScopes": ["basic"], "optionalClientScopes": [],
         "attributes": {"pkce.code.challenge.method": "S256"},
+        # Schritt 5: Das Access-Token derselben Sitzung (gleiche sid) dient als Ausweis für den Zugangsdienst
+        # (aud=zugang, bao_key) und nennt den Benutzernamen für die Anmeldung beim (simulierten) Fachsystem.
+        "protocolMappers": mappers(audience=True) + [{
+            "name": "benutzername", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-property-mapper",
+            "config": {"user.attribute": "username", "claim.name": "preferred_username", "jsonType.label": "String",
+                       "access.token.claim": "true", "id.token.claim": "true", "userinfo.token.claim": "false"},
+        }],
     }
 
 

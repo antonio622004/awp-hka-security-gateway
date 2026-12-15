@@ -20,7 +20,7 @@ public final class ZugangFormFactory extends UsernamePasswordFormFactory {
     public void init(Config.Scope config) {
         versand = new ZugangVersand(
                 config.get("bao-url", "http://openbao:8200"),
-                config.get("empfaenger-url", "http://zugang-stub:8080/zugang"),
+                config.get("empfaenger-url", "http://zugang:8080/abliefern"),
                 config.get("token-datei", "/opt/keycloak/data/zugang/bao-token"));
     }
 

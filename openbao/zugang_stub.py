@@ -57,7 +57,7 @@ class Empfang(BaseHTTPRequestHandler):
         if eigene not in self.netz or fremde not in self.netz:
             self.send_error(403)
             return
-        if self.path != "/zugang":
+        if self.path not in ("/zugang", "/abliefern"):  # /abliefern: Adresse des echten Dienstes (Schritt 5)
             self.send_error(404)
             return
         angabe = self.headers.get("Content-Length")
