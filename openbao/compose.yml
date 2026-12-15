@@ -1,0 +1,47 @@
+# OpenBao für den Zugangsdienst (lokaler Prototyp, Branch zugang-lokal, nie pushen). Anleitung: openbao/README.md
+# Server-Modus (kein dev), Speicher raft im Volume, nur im internen Netz hka-tresor, kein Port nach außen.
+# Init, Unseal und Notfall nur über openbao/bao_admin.py; Unseal-Key liegt außerhalb des Repos.
+name: hka-openbao
+
+services:
+  openbao:
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    container_name: hka-openbao
+    # Eigener Start statt docker-entrypoint.sh: der hängt Dev-Optionen an und braucht chown.
+    entrypoint: ["bao", "server", "-config=/openbao/config/config.hcl"]
+    user: openbao
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits:
+      core: 0                         # keine Speicherabbilder mit Schlüsseln
+    mem_limit: 256m
+    memswap_limit: 256m               # kein Swap (disable_mlock in config.hcl)
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - type: volume
+        source: openbao-data
+        target: /openbao/file
+      - type: bind
+        source: ./config.hcl
+        target: /openbao/config/config.hcl
+        read_only: true
+    networks: [tresor]
+    healthcheck:                      # läuft auch versiegelt (Prozess lebt); versiegelt zeigt bao_admin.py status
+      test: ["CMD", "wget", "-q", "-O", "/dev/null",
+             "http://127.0.0.1:8200/v1/sys/health?sealedcode=200&uninitcode=200&standbycode=200"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+networks:
+  tresor:
+    name: hka-tresor                  # fester Name: Keycloak und Zugangsdienst hängen sich später dazu
+    internal: true
+
+volumes:
+  openbao-data:
+    name: hka-openbao-data
