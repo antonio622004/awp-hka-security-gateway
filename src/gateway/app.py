@@ -72,8 +72,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
     )
     app_sessions = AppSessionStore(redis, app_seconds=settings.session_seconds)  # P16: Sitzung je App-Host
-    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132). Endet eine Session dabei
-    # (invalid_grant), enden wie beim Abmelden auch ihre App-IDs (P16).
+    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132). Wird eine Session gelöscht
+    # (Abmelden, neue Anmeldung, invalid_grant beim Auffrischen), enden auch alle ihre App-IDs (P16).
     sessions = RefreshingSessionStore(
         RedisSessionStore(redis, idle_seconds=settings.idle_seconds, absolute_seconds=settings.session_seconds,
                           touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
@@ -549,8 +549,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                 return RedirectResponse("/logout", status_code=303)
         elif not session.csrf_matches(csrf):
             raise HTTPException(400, "Invalid CSRF token")
-        sessions.delete(session.sid)
-        app_sessions.end_all(session.sid)  # P16: auch alle App-IDs dieser Sitzung
+        sessions.delete(session.sid)  # P16: beendet über on_end auch alle App-IDs dieser Sitzung
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
         page = None

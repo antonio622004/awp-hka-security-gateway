@@ -108,3 +108,34 @@ def test_session_without_refresh_token_also_ends_its_app_ids(stack):
     assert noten.get("/", headers=PAGE).status_code == 302
     assert not redis.exists(f"{PREFIX}app:{aid}") and not redis.exists(f"{PREFIX}appids:{sid}")
     assert forwarded == []
+
+
+def test_new_login_that_replaces_the_old_session_ends_its_app_ids(stack):
+    """Neue Anmeldung im selben Browser löscht die alte Sitzung (Rotation) und damit auch deren App-IDs."""
+    client, cfg, redis, idp, _now, forwarded = stack(app_domain=APP_DOMAIN)
+    idp.claims["eduPersonEntitlement"] = [MAINTAINER]
+    login(client, idp)
+    old_sid = client.cookies[cfg.cookie_name]
+    noten, old_aid = app_host_client(client, cfg)
+    assert noten.get("/", headers=PAGE).status_code == 200
+    login(client, idp)                                    # Cookie der alten Sitzung wird mitgeschickt
+    new_sid = client.cookies[cfg.cookie_name]
+    assert new_sid != old_sid and not redis.exists(f"{PREFIX}sess:{old_sid}")
+    assert not redis.exists(f"{PREFIX}app:{old_aid}") and not redis.exists(f"{PREFIX}appids:{old_sid}")
+    assert noten.get("/", headers=PAGE).status_code == 302   # zur Übergabe, nicht mit der alten ID an die App
+    assert len(forwarded) == 1
+    # Mit der neuen Sitzung geht der App-Host nach neuer Übergabe wieder
+    renewed, _aid = app_host_client(client, cfg)
+    assert renewed.get("/", headers=PAGE).status_code == 200
+
+
+def test_logout_still_ends_app_ids_through_the_session_store(stack):
+    client, cfg, redis, idp, _now, _forwarded = stack(app_domain=APP_DOMAIN)
+    login(client, idp)
+    sid = client.cookies[cfg.cookie_name]
+    _noten, aid = app_host_client(client, cfg)
+    csrf = client.app.state.sessions.get_stored(sid).csrf
+    logout = client.post("/logout", data={"csrf": csrf},
+                         headers={"Origin": cfg.public_url, "Sec-Fetch-Site": "same-origin"})
+    assert logout.status_code in (200, 303)
+    assert not redis.exists(f"{PREFIX}app:{aid}") and not redis.exists(f"{PREFIX}appids:{sid}")
