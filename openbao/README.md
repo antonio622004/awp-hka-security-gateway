@@ -31,6 +31,9 @@ Nach jedem Start oder Neustart ist OpenBao versiegelt:
 python3 openbao/bao_admin.py unseal
 ```
 
+Solange OpenBao versiegelt ist, meldet Docker den Container als `unhealthy` (Healthcheck ohne `sealedcode`, also
+503). So fällt ein vergessenes Unseal oder ein Notfall-Versiegeln auf (Alarm `openbao` im Bauplan).
+
 ## Keycloak-Token
 
 Policy `keycloak-encrypt` (`keycloak-encrypt.hcl`): nur `transit/encrypt/p-*` mit `create` und `update`. Laufzeit
@@ -83,3 +86,7 @@ python3 openbao/pruefen.py
 Prüft die Rechte des Keycloak-Tokens (verschlüsseln geht, entschlüsseln, lesen, löschen, exportieren usw. → 403), die
 Erreichbarkeit, Neustart (versiegelt, nach Unseal Daten da) und dass kein Root-Token übrig ist. Das Skript startet
 OpenBao einmal neu und löscht am Ende seinen Testschlüssel.
+
+```bash
+python3 openbao/pruefen_health.py    # Neustart → versiegelt → unhealthy; Unseal → healthy (gut 30 s)
+```

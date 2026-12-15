@@ -28,12 +28,12 @@ services:
         target: /openbao/config/config.hcl
         read_only: true
     networks: [tresor]
-    healthcheck:                      # läuft auch versiegelt (Prozess lebt); versiegelt zeigt bao_admin.py status
+    healthcheck:                      # versiegelt = ungesund (sys/health antwortet dann 503); Alarm „openbao“
       test: ["CMD", "wget", "-q", "-O", "/dev/null",
-             "http://127.0.0.1:8200/v1/sys/health?sealedcode=200&uninitcode=200&standbycode=200"]
-      interval: 10s
+             "http://127.0.0.1:8200/v1/sys/health?uninitcode=200&standbycode=200"]
+      interval: 5s
       timeout: 3s
-      retries: 3
+      retries: 2
       start_period: 10s
     restart: unless-stopped
 
