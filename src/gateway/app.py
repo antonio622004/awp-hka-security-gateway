@@ -27,6 +27,7 @@ from .config import Settings
 from .oidc import OidcClient, OidcError
 from .redis_sessions import RedisLoginStore, RedisSessionStore
 from .sessions import Session
+from .role_refresh import RefreshingSessionStore
 from .roles import RoleMapper, load_role_mapper
 from .login_service import LoginService
 from .exceptions import LoginFailedError, LoginRequiredError, NotFoundError, ForbiddenError, UnavailableError
@@ -35,12 +36,15 @@ from .redirects import login_url, sanitize_return
 from .language import COOKIE_MAX_AGE, LANGUAGES, pick_language
 from . import error_pages
 from .overload import Overload
-from .proxy import AppProxy, is_same_origin
+from .proxy import AppProxy, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
 
 log = logging.getLogger("gateway.access")
+
+# CSP des Gateways für Portal- und App-Seiten
+PAGE_CSP = "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 # Abmelde-Bestätigung ohne CSRF-Token im SDK-Dialog: Überschrift und Knopf je Sprache (HKA-101)
 LOGOUT_TEXTS = {"de": ("Abmelden", "Sitzung beenden"), "en": ("Log out", "End session")}
@@ -58,12 +62,15 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     ))
     overload = Overload(settings.max_inflight, settings.queue_seconds)  # unten als app.state.overload
     oidc = oidc_client if oidc_client is not None else OidcClient(settings.oidc)
-    sessions = RedisSessionStore(redis, idle_seconds=settings.idle_seconds,
-                                 absolute_seconds=settings.session_seconds,
-                                 touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock)
     login_store = RedisLoginStore(redis, ttl_seconds=settings.login_seconds)
     role_mapper = role_mapper if role_mapper is not None else (
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
+    )
+    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132)
+    sessions = RefreshingSessionStore(
+        RedisSessionStore(redis, idle_seconds=settings.idle_seconds, absolute_seconds=settings.session_seconds,
+                          touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
+        oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
     )
     login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
@@ -124,9 +131,19 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             "same-origin" if request.method == "GET" and request.url.path == "/logout" else "no-referrer"
         )
         response.headers.setdefault("Cache-Control", "no-store")
-        if getattr(request.state, "portal_forwarded", False) or getattr(request.state, "app_forwarded", False):
+        if getattr(request.state, "app_forwarded", False):
+            # Apps: Die CSP des Gateways gilt immer. Eigene CSP-Kopfzeilen der App bleiben zusätzlich erhalten; der
+            # Browser wendet alle an, eine App kann die Regeln also nur verschärfen, nie ersetzen.
             response.headers["Referrer-Policy"] = "same-origin"
-            response.headers.setdefault("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+            own = response.headers.getlist("Content-Security-Policy")
+            if own:
+                del response.headers["Content-Security-Policy"]
+            response.headers["Content-Security-Policy"] = PAGE_CSP
+            for value in own:
+                response.headers.append("Content-Security-Policy", value)
+        elif getattr(request.state, "portal_forwarded", False):
+            response.headers["Referrer-Policy"] = "same-origin"
+            response.headers.setdefault("Content-Security-Policy", PAGE_CSP)
         elif "Content-Security-Policy" not in response.headers:  # Fehlerseiten setzen ihre eigene (HKA-142)
             response.headers["Content-Security-Policy"] = "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
         log.info(json.dumps({"event": "request", "request_id": request.state.request_id,
@@ -135,7 +152,10 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
 
     def problem(request, status, title):
         # Browser (Accept: text/html) bekommen bei 401, 403, 404 und 503 eine Seite im HKA-Design (HKA-142).
-        if status in error_pages.ERROR_STATUSES and "text/html" in request.headers.get("accept", ""):
+        # Ausnahme (HKA-132): 403 auf der App-Route bleibt für fetch() und API-Aufrufe JSON, auch mit text/html.
+        app_api_403 = status == 403 and getattr(request.state, "app_api_call", False)
+        if (status in error_pages.ERROR_STATUSES and "text/html" in request.headers.get("accept", "")
+                and not app_api_403):
             try:
                 page = error_pages.render(status, language_of(request), getattr(request.state, "request_id", None))
             except Exception:  # die JSON-Antwort ist besser als ein zweiter Fehler
@@ -230,6 +250,10 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         # dem Zweck "status" (nur platform-admin, unabhängig von den Rollen der App); alle anderen sehen die 403-Seite
         # des Portals statt einer JSON-Antwort.
         status_page = path.rstrip("/") == "status"
+        # App-Seite ohne Rolle (HKA-132): Lädt der Browser eine Seite, kommt die 403-Seite des Portals ("Kein
+        # Zugriff"); API-Aufrufe bekommen weiter JSON 403.
+        request.state.app_api_call = not is_page_request(request)
+        page_request = portal_proxy is not None and not request.state.app_api_call
         denied = []
 
         def authorize():
@@ -239,16 +263,22 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             if session is None:
                 raise LoginRequiredError
             if not status_page:
-                return session, registry.authorize(slug, assertions.mint(session))
+                try:
+                    return session, registry.authorize(slug, assertions.mint(session))
+                except ForbiddenError:
+                    if not page_request:
+                        raise
+                    denied.append("app_access_denied")
+                    return session, None
             try:
                 return session, registry.authorize(slug, assertions.mint(session), purpose="status")
             except ForbiddenError:
-                denied.append(True)
+                denied.append("app_status_denied")
                 return session, None
 
         session, descriptor = await run_in_threadpool(authorize)
         if denied:
-            log.info(json.dumps({"event": "app_status_denied", "request_id": request.state.request_id, "slug": slug}))
+            log.info(json.dumps({"event": denied[0], "request_id": request.state.request_id, "slug": slug}))
             return await portal_error_page(request, session, 403)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(request):
             raise ForbiddenError(slug)
@@ -381,7 +411,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     @app.get("/logout")
     def logout_confirmation(request: Request):
         sid = request.cookies.get(settings.cookie_name)
-        session = sessions.get(sid) if sid and valid_id(sid) else None
+        # Abmelden ohne Refresh: soll auch gehen, wenn der IdP ausfällt (HKA-132)
+        session = sessions.get_stored(sid) if sid and valid_id(sid) else None
         if session is None:
             return RedirectResponse("/", status_code=302)
         csrf = html.escape(session.csrf, quote=True)
@@ -395,7 +426,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     @app.post("/logout")
     def logout(request: Request, csrf: str = Form("")):
         sid = request.cookies.get(settings.cookie_name)
-        session = sessions.get(sid) if sid and valid_id(sid) else None
+        session = sessions.get_stored(sid) if sid and valid_id(sid) else None
         if session is None:
             # Alter Tab oder schon abgemeldet (HKA-118): kein Fehler, sondern zur Startseite, die zur Anmeldung führt.
             response = RedirectResponse("/", status_code=303)
@@ -418,7 +449,21 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         sessions.delete(session.sid)
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
-        response = RedirectResponse(url or "/", status_code=303)
+        page = None
+        if url and "text/html" in request.headers.get("accept", ""):
+            # Browser: Seite mit Weiterleitung zum IdP statt 303. Ein 303 aus dem Formular prüft der Browser gegen
+            # form-action 'self' und bricht ihn ab, wenn der IdP auf einer anderen Herkunft liegt; die Sitzung beim
+            # IdP bliebe dann bestehen und die nächste Anmeldung liefe ohne Passwort durch.
+            try:
+                page = error_pages.render_logout(language_of(request), url)
+            except Exception:  # dann wenigstens der 303 wie bisher
+                page = None
+        if page is not None:
+            response = HTMLResponse(page, headers={
+                "Cache-Control": "no-store", "Content-Language": language_of(request),
+                "Content-Security-Policy": error_pages.CONTENT_SECURITY_POLICY})
+        else:
+            response = RedirectResponse(url or "/", status_code=303)
         response.delete_cookie(settings.cookie_name, path="/", secure=settings.cookie_secure,
                                httponly=True, samesite="lax")
         return response

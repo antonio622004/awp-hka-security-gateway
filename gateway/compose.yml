@@ -1,6 +1,7 @@
 # Security-Gateway: Anmeldung bei Keycloak (OIDC), Session in Redis, Assertions für Portal und Apps.
 # Aufruf: über server/compose.yml (lokal) oder vm/compose.yml (VM), nicht einzeln.
-# Allein gestartet findet das Gateway Keycloak und Portal nicht (eigenes Projekt).
+# Allein gestartet findet das Gateway Keycloak und Portal nicht (eigenes Projekt); depends_on auf "backend" (Portal,
+# kommt erst aus server/ oder vm/) lässt "docker compose -f gateway/compose.yml" allein sogar abbrechen.
 # Werte, die sich zwischen lokal und VM unterscheiden, kommen aus der .env von server/ bzw. vm/.
 name: hka-gateway
 
@@ -57,6 +58,10 @@ services:
     networks: [default, sessions, identity, portal, apps]
     depends_on:
       gateway-redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backend:
         condition: service_healthy
     # HKA-163: Jede Verbindung einer Person und jede zu Redis, Portal und Apps braucht eine Datei. Das Standardlimit von
     # 1024 war bei etwa 1000 gleichzeitigen Personen erreicht ("Too many open files" in accept(), Anfragen bis 99 s
