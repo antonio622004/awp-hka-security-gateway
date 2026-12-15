@@ -3,10 +3,11 @@
 
 Aufruf: ``python3 openbao/testrealm.py`` (legt die Realms neu an; vorhandene Test-Realms werden ersetzt).
 
-* ``zugang-test``: Testpersonen ``zugang-a`` und ``zugang-b`` mit Attribut ``bao_key = p-<sha256(id)[:32]>`` (nur
-  Admins dürfen es sehen und ändern), Clients ``zugang-test`` (aud ``zugang``), ``zugang-kurz`` (dasselbe, Token 10 s)
-  und ``zugang-ohne-aud`` (kein aud ``zugang``). Der Mapper ist ein Standard-Mapper; später ersetzt ihn die
-  Keycloak-Erweiterung.
+* ``zugang-test``: Testpersonen ``zugang-a`` und ``zugang-b``, Clients ``zugang-test`` (aud ``zugang``),
+  ``zugang-kurz`` (dasselbe, Token 10 s) und ``zugang-ohne-aud`` (kein aud ``zugang``). Den Claim ``bao_key`` setzt
+  der Mapper ``hka-bao-key`` aus ``keycloak/erweiterung`` (berechnet aus sub, erst ``bauen.sh`` und
+  ``einspielen.sh``). Das Attribut ``bao_key`` (nur Admins, Form ``^p-[0-9a-f]{32}$``) gibt es nur noch für die
+  Gegenprobe, dass es am Token nichts ändert.
 * ``zugang-fremd``: gleicher Schlüssel, gleicher Client, Person A mit gleichem ``bao_key`` (eigene ID, weil
   Keycloak-IDs über alle Realms eindeutig sind), nur anderer Issuer.
 * Kein AD: Der Realm ``hka`` (mit AD) wird nicht angefasst.
@@ -54,11 +55,8 @@ def kcadm(*args: str, stdin: str = "", check: bool = True) -> subprocess.Complet
 
 
 def mappers(audience: bool) -> list[dict]:
-    result = [{
-        "name": "bao_key", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
-        "config": {"user.attribute": "bao_key", "claim.name": "bao_key", "jsonType.label": "String",
-                   "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"},
-    }]
+    # Eigener Mapper aus keycloak/erweiterung: berechnet p-<sha256(sub)[:32]>, nur bei aud=zugang.
+    result = [{"name": "bao_key", "protocol": "openid-connect", "protocolMapper": "hka-bao-key", "config": {}}]
     if audience:
         result.append({
             "name": "aud zugang", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",

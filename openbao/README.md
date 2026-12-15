@@ -51,13 +51,15 @@ Schlüssel: fester öffentlicher Schlüssel statt JWKS. Grund: Keycloak muss daf
 OpenBao baut keine Verbindung nach außen auf. Nachteil: Dreht Keycloak den Schlüssel, `bao_admin.py jwt` neu
 ausführen.
 
-Bis die Keycloak-Erweiterung da ist, kommt `bao_key` aus einem User-Attribut (nur Admins dürfen es sehen und ändern,
-Form `^p-[0-9a-f]{32}$`) und einem Standard-Mapper, und zwar nur in eigenen Test-Realms ohne AD:
+`bao_key` setzt der Mapper `hka-bao-key` aus `keycloak/erweiterung/` (berechnet aus sub, nicht aus einem
+Attribut). Vorerst nur in eigenen Test-Realms ohne AD:
 
 ```bash
+keycloak/erweiterung/bauen.sh && keycloak/erweiterung/einspielen.sh
 python3 openbao/testrealm.py           # Realms zugang-test und zugang-fremd, Personen zugang-a/-b
 python3 openbao/bao_admin.py jwt       # Issuer, Schlüssel, Rolle zugang, Policy zugang-decrypt
 python3 openbao/pruefen_jwt.py         # gut 1 Minute
+python3 openbao/pruefen_mapper.py      # bao_key = Hash von sub, nur bei aud=zugang, Attribut wirkt nicht
 ```
 
 Passwörter der Testpersonen nur in `~/.config/hka-openbao/testpersonen.json` (0600). Der Realm `hka` bleibt unberührt.
