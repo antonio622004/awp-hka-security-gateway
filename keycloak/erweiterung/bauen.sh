@@ -16,14 +16,15 @@ trap cleanup EXIT
 
 cid="$(docker create "$KEYCLOAK_IMAGE")"
 docker cp "$cid:/opt/keycloak/lib/lib/main" "$work/lib" >/dev/null
+docker cp "$cid:/opt/keycloak/lib/lib/boot" "$work/boot" >/dev/null   # u. a. jboss-logging
 rm -rf "$out"
 mkdir -p "$out"
 
 docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL --user "$(id -u):$(id -g)" \
-  -v "$work/lib:/kc:ro" -v "$here/src:/src:ro" -v "$out:/out" "$JDK_IMAGE" bash -c '
+  -v "$work/lib:/kc:ro" -v "$work/boot:/kcboot:ro" -v "$here/src:/src:ro" -v "$out:/out" "$JDK_IMAGE" bash -c '
     set -euo pipefail
     mkdir /tmp/classes
-    javac --release 21 -Xlint:all -encoding UTF-8 -d /tmp/classes -cp "/kc/*" $(find /src/main/java -name "*.java")
+    javac --release 21 -Xlint:all -encoding UTF-8 -d /tmp/classes -cp "/kc/*:/kcboot/*" $(find /src/main/java -name "*.java")
     cp -r /src/main/resources/. /tmp/classes/
     jar --create --file /out/hka-zugang.jar --date='"$JAR_DATE"' -C /tmp/classes .
   '

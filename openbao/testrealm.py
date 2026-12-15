@@ -8,6 +8,8 @@ Aufruf: ``python3 openbao/testrealm.py`` (legt die Realms neu an; vorhandene Tes
   der Mapper ``hka-bao-key`` aus ``keycloak/erweiterung`` (berechnet aus sub, erst ``bauen.sh`` und
   ``einspielen.sh``). Das Attribut ``bao_key`` (nur Admins, Form ``^p-[0-9a-f]{32}$``) gibt es nur noch für die
   Gegenprobe, dass es am Token nichts ändert.
+* Häkchen (Schritt 3b): Person ``zugang-c``, Client ``zugang-browser`` (Anmeldung im Browser), Theme
+  ``hka-zugang`` und Ablauf ``hka-zugang-browser`` mit dem Authenticator ``hka-zugang-form``, nur in ``zugang-test``.
 * ``zugang-fremd``: gleicher Schlüssel, gleicher Client, Person A mit gleichem ``bao_key`` (eigene ID, weil
   Keycloak-IDs über alle Realms eindeutig sind), nur anderer Issuer.
 * Kein AD: Der Realm ``hka`` (mit AD) wird nicht angefasst.
@@ -25,6 +27,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import urllib.parse
 import uuid
 
 from cryptography.hazmat.primitives import serialization
@@ -38,6 +41,8 @@ spec.loader.exec_module(admin)
 KEYCLOAK = "hka-local-keycloak-1"
 KCADM_CONFIG = "/tmp/kcadm-zugang.config"
 REALMS = ("zugang-test", "zugang-fremd")
+BROWSER_FLOW = "hka-zugang-browser"
+REDIRECT = "http://localhost:9/callback"  # nie aufgerufen: die Prüfung liest nur den Code aus der Weiterleitung
 PERSONEN_DATEI = admin.SECRETS / "testpersonen.json"
 
 
@@ -76,9 +81,45 @@ def client(client_id: str, audience: bool = True, lifespan: int | None = None) -
     }
 
 
+def browser_client() -> dict:
+    """Client für die Anmeldung im Browser (Formular mit Häkchen), nur in zugang-test."""
+    return {
+        "clientId": "zugang-browser", "protocol": "openid-connect", "publicClient": True, "enabled": True,
+        "standardFlowEnabled": True, "directAccessGrantsEnabled": False, "implicitFlowEnabled": False,
+        "redirectUris": [REDIRECT], "webOrigins": [], "fullScopeAllowed": False,
+        "defaultClientScopes": ["basic"], "optionalClientScopes": [],
+        "attributes": {"pkce.code.challenge.method": "S256"},
+    }
+
+
+def zugang_flow(realm_name: str) -> None:
+    """Browser-Ablauf mit hka-zugang-form statt auth-username-password-form (Häkchen); nur dieser Realm."""
+    kcadm("create", "authentication/flows/browser/copy", "-r", realm_name, "-s", f"newName={BROWSER_FLOW}")
+
+    def executions() -> list[dict]:
+        return json.loads(kcadm("get", f"authentication/flows/{BROWSER_FLOW}/executions", "-r", realm_name).stdout)
+
+    alt = next(e for e in executions() if e.get("providerId") == "auth-username-password-form")
+    forms = next(e for e in executions()
+                 if e.get("authenticationFlow") and e.get("displayName", "").endswith(" forms"))
+    kcadm("delete", f"authentication/executions/{alt['id']}", "-r", realm_name)
+    kcadm("create", f"authentication/flows/{urllib.parse.quote(forms['displayName'])}/executions/execution",
+          "-r", realm_name, "-s", "provider=hka-zugang-form")
+    neu = next(e for e in executions() if e.get("providerId") == "hka-zugang-form")
+    kcadm("update", f"authentication/flows/{BROWSER_FLOW}/executions", "-r", realm_name, "-f", "-",
+          stdin=json.dumps({**neu, "requirement": "REQUIRED"}))
+    for _ in range(5):  # an die Stelle des alten Formulars (vor Conditional OTP)
+        neu = next(e for e in executions() if e.get("providerId") == "hka-zugang-form")
+        if neu["index"] == 0:
+            break
+        kcadm("create", f"authentication/executions/{neu['id']}/raise-priority", "-r", realm_name)
+    kcadm("update", f"realms/{realm_name}", "-s", f"browserFlow={BROWSER_FLOW}", "-s", "loginTheme=hka-zugang")
+
+
 def realm(name: str, private_pem: str, clients: list[dict], users: list[dict]) -> dict:
     return {
         "realm": name, "enabled": True, "accessTokenLifespan": 60, "sslRequired": "none",
+        "internationalizationEnabled": True, "supportedLocales": ["de", "en"], "defaultLocale": "de",  # wie hka
         "registrationAllowed": False, "clients": clients,
         "users": [{"id": u["id"], "username": u["username"], "enabled": True, "emailVerified": True,
                    "firstName": u["username"], "lastName": "Test", "email": f"{u['username']}@zugang.test",
@@ -116,7 +157,7 @@ def main() -> int:
     public_pem = key.public_key().public_bytes(serialization.Encoding.PEM,
                                                serialization.PublicFormat.SubjectPublicKeyInfo).decode()
     users = []
-    for username in ("zugang-a", "zugang-b"):
+    for username in ("zugang-a", "zugang-b", "zugang-c"):
         user_id = str(uuid.uuid4())
         users.append({"username": username, "id": user_id, "password": secrets.token_urlsafe(24),
                       "bao_key": "p-" + hashlib.sha256(user_id.encode()).hexdigest()[:32]})
@@ -128,8 +169,10 @@ def main() -> int:
                 kcadm("delete", f"realms/{name}")
         kcadm("create", "realms", "-f", "-", stdin=json.dumps(realm(
             "zugang-test", private_pem,
-            [client("zugang-test"), client("zugang-kurz", lifespan=10), client("zugang-ohne-aud", audience=False)],
+            [client("zugang-test"), client("zugang-kurz", lifespan=10), client("zugang-ohne-aud", audience=False),
+             browser_client()],
             users)))
+        zugang_flow("zugang-test")
         # Fremder Issuer: Person A mit gleichem bao_key, gleicher Client und Schlüssel.
         fremd_a = {**person_a, "id": str(uuid.uuid4())}
         kcadm("create", "realms", "-f", "-", stdin=json.dumps(realm(

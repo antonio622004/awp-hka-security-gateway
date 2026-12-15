@@ -5,6 +5,21 @@ von sha256(sub). Der Wert wird berechnet, nicht aus einem Attribut gelesen. Er s
 wenn `aud` den Wert `zugang` enthält (Priorität 100, also nach dem Audience-Mapper). ID-Token, Userinfo und
 Introspection bekommen ihn nicht.
 
+Zweiter Teil (Schritt 3b): Authenticator `hka-zugang-form` (aus `UsernamePasswordForm`) und Theme `hka-zugang`
+(Eltern-Theme `hka`) mit dem Häkchen „Mein Passwort für diese Sitzung auch für Exchange und ILIAS im Portal
+verwenden.“, standardmäßig aus.
+- Das Häkchen erscheint nur, wenn dieser Authenticator das Formular baut.
+- Nur wenn die Anmeldung geklappt hat und das Häkchen gesetzt ist: Passwort sofort mit Transit (`p-<hash>`)
+  verschlüsseln, dann nur `sub`, `sid` und den Chiffretext an den Empfänger schicken.
+- Vorerst meldet sich der Authenticator mit dem Keycloak-Token aus Schritt 1 an (Datei im Container). Empfänger ist
+  ein Test-Stub (`openbao/zugang_stub.py`). Später kommen das eigene JWT (Weg 3) und der Zugangsdienst (Schritt 5).
+- Das Passwort wird nie geloggt und nicht in Sitzungsnotizen abgelegt. Nach dem Verschlüsseln hält der Code keinen
+  Verweis mehr. Java-Strings lassen sich aber nicht überschreiben; die Formularwerte der Anfrage hält Keycloak selbst.
+- Fehler (OpenBao weg, Token abgelaufen) brechen die Anmeldung nicht ab; die Person ist dann ohne Zugang angemeldet.
+- Einstellungen: `spi-authenticator-hka-zugang-form-bao-url`, `-empfaenger-url`, `-token-datei` (lokale Standards).
+
+Einrichten und prüfen: `openbao/haekchen_einrichten.sh`, dann `python3 openbao/pruefen_haekchen.py`.
+
 ## Bauen (ohne Internet, ohne Maven)
 
 ```bash
