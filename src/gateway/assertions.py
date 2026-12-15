@@ -4,7 +4,6 @@ No token-mint endpoint: assertions are only created after session validation.
 """
 
 import json
-import re
 import time
 import uuid
 
@@ -13,6 +12,7 @@ from jwt.algorithms import RSAAlgorithm
 
 from types import SimpleNamespace
 
+from .app_hosts import valid_slug
 from .sessions import Session
 from .config import AssertionConfig
 from .assertion_keys import SigningKeys
@@ -46,7 +46,7 @@ class Assertions:
         return self.apps.mint_link(session, scope)
 
     def mint(self, session: Session, *, purpose="portal-ui", app_slug=None):
-        if purpose == "micro-app" and isinstance(app_slug, str) and re.fullmatch(r"[a-z][a-z0-9-]{2,30}", app_slug):
+        if purpose == "micro-app" and valid_slug(app_slug):
             if app_slug in (self.portal_audience, "portal", "adapters"):
                 raise ValueError("Invalid assertion purpose/audience")
             return self.mint_app(session, SimpleNamespace(slug=app_slug, adapters=()))

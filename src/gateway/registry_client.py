@@ -6,6 +6,8 @@ import re
 
 import httpx
 
+from .app_hosts import valid_slug
+
 
 class RegistryUnavailableError(Exception):
     """No trusted, valid policy is available: never fall back to previous data."""
@@ -35,7 +37,7 @@ class RegistryClient:
         :return: Zugriff mit den Adapter-Rechten
         """
         from .exceptions import ForbiddenError, NotFoundError, UnavailableError
-        if re.fullmatch(r"[a-z][a-z0-9-]{2,30}", slug) is None:
+        if not valid_slug(slug):
             raise NotFoundError(slug)
         if purpose not in (None, "status"):
             raise ValueError(purpose)
