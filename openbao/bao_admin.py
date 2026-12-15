@@ -32,6 +32,26 @@ KEYCLOAK_ACCESSOR = SECRETS / "keycloak-token.accessor"
 KEYCLOAK_TTL = "12h"  # kurz; neu mit "keycloak-token"
 KEYCLOAK_POLICY = "keycloak-encrypt"
 SEAL_POLICY = "notfall-versiegeln"
+JWT_PUBKEY = SECRETS / "jwt-pubkey.pem"  # öffentlicher Schlüssel des Keycloak-Realms (kein Secret)
+JWT_ISSUER = os.environ.get("HKA_ZUGANG_ISSUER", "http://localhost:8180/realms/zugang-test")
+DECRYPT_POLICY = "zugang-decrypt"
+JWT_ROLE = {
+    "role_type": "jwt",
+    "user_claim": "bao_key",                 # wird Alias-Name, also der Schlüsselname in der Policy
+    "bound_audiences": ["zugang"],
+    "bound_claims_type": "glob",
+    "bound_claims": {"bao_key": "p-*"},      # Form genau p-<32 hex> prüft zusätzlich Keycloak
+    "expiration_leeway": 5,
+    "not_before_leeway": 5,
+    "clock_skew_leeway": 5,
+    "token_policies": [DECRYPT_POLICY],
+    "token_no_default_policy": True,         # ohne default: kein renew-self, kein lookup-self
+    "token_type": "service",
+    "token_ttl": 60,
+    "token_max_ttl": 60,
+    "token_explicit_max_ttl": 60,
+    "token_num_uses": 1,
+}
 
 
 class Fehler(Exception):
@@ -212,6 +232,32 @@ def cmd_einrichten() -> str:
     return f"eingerichtet; Keycloak-Token ({KEYCLOAK_TTL}) in {KEYCLOAK_TOKEN}"
 
 
+def cmd_jwt() -> str:
+    """JWT-Anmeldung: fester öffentlicher Schlüssel des Realms, Issuer, Rolle zugang, Policy nur eigener Schlüssel."""
+    pubkey = JWT_PUBKEY.read_text() if JWT_PUBKEY.exists() else ""
+    if "BEGIN PUBLIC KEY" not in pubkey:
+        raise Fehler(f"Öffentlicher Schlüssel fehlt: {JWT_PUBKEY} (erst testrealm.py)")
+    with admin_token() as token:
+        auths = bao_json("auth", "list", "-format=json", token=token)
+        if "jwt/" not in auths:
+            bao_json("auth", "enable", "jwt", token=token)
+            auths = bao_json("auth", "list", "-format=json", token=token)
+        accessor = auths["jwt/"]["accessor"]
+        bao_json("write", "auth/jwt/config", "-", token=token,
+                 stdin=json.dumps({"jwt_validation_pubkeys": [pubkey], "bound_issuer": JWT_ISSUER}))
+        policy = (HERE / "zugang-decrypt.hcl").read_text().replace("MOUNT_ACCESSOR", accessor)
+        bao_json("policy", "write", DECRYPT_POLICY, "-", token=token, stdin=policy)
+        bao_json("write", "auth/jwt/role/zugang", "-", token=token, stdin=json.dumps(JWT_ROLE))
+    return f"JWT-Anmeldung eingerichtet: Issuer {JWT_ISSUER}, Rolle zugang, Policy {DECRYPT_POLICY}"
+
+
+def cmd_jwt_sperren() -> str:
+    """Notfall: Rolle zugang löschen; niemand bekommt mehr ein Token zum Entschlüsseln. Zurück mit: jwt"""
+    with admin_token() as token:
+        bao_json("delete", "auth/jwt/role/zugang", token=token)
+    return "Rolle zugang gelöscht; zurück mit: jwt"
+
+
 def cmd_unseal() -> str:
     unseal()
     return "entsiegelt"
@@ -255,6 +301,8 @@ def cmd_versiegeln() -> str:
 BEFEHLE = {
     "init": cmd_init,
     "einrichten": cmd_einrichten,
+    "jwt": cmd_jwt,
+    "jwt-sperren": cmd_jwt_sperren,
     "unseal": cmd_unseal,
     "status": cmd_status,
     "keycloak-token": cmd_keycloak_token,

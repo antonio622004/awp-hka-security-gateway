@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Test-Realms für die JWT-Anmeldung an OpenBao im lokalen Keycloak (Branch zugang-lokal, nie pushen).
+
+Aufruf: ``python3 openbao/testrealm.py`` (legt die Realms neu an; vorhandene Test-Realms werden ersetzt).
+
+* ``zugang-test``: Testpersonen ``zugang-a`` und ``zugang-b`` mit Attribut ``bao_key = p-<sha256(id)[:32]>`` (nur
+  Admins dürfen es sehen und ändern), Clients ``zugang-test`` (aud ``zugang``), ``zugang-kurz`` (dasselbe, Token 10 s)
+  und ``zugang-ohne-aud`` (kein aud ``zugang``). Der Mapper ist ein Standard-Mapper; später ersetzt ihn die
+  Keycloak-Erweiterung.
+* ``zugang-fremd``: gleicher Schlüssel, gleicher Client, Person A mit gleichem ``bao_key`` (eigene ID, weil
+  Keycloak-IDs über alle Realms eindeutig sind), nur anderer Issuer.
+* Kein AD: Der Realm ``hka`` (mit AD) wird nicht angefasst.
+
+Beide Realms signieren mit demselben RSA-Schlüssel, der hier entsteht. OpenBao bekommt den öffentlichen Teil als
+festen Schlüssel (``jwt-pubkey.pem``). Passwörter der Testpersonen nur in ``testpersonen.json`` (0600).
+Die Keycloak-Admin-Anmeldung läuft im Container über dessen Umgebung (``KC_CLI_PASSWORD``), ohne den Wert zu zeigen.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import uuid
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("bao_admin", HERE / "bao_admin.py")
+admin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(admin)
+
+KEYCLOAK = "hka-local-keycloak-1"
+KCADM_CONFIG = "/tmp/kcadm-zugang.config"
+REALMS = ("zugang-test", "zugang-fremd")
+PERSONEN_DATEI = admin.SECRETS / "testpersonen.json"
+
+
+def kcadm(*args: str, stdin: str = "", check: bool = True) -> subprocess.CompletedProcess:
+    """kcadm.sh im Keycloak-Container; JSON-Bodies (auch mit Passwörtern) nur über stdin."""
+    script = ('export KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD"; K=/opt/keycloak/bin/kcadm.sh; '
+              f'[ -s {KCADM_CONFIG} ] || $K config credentials --config {KCADM_CONFIG} --server http://localhost:8080 '
+              '--realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" >/dev/null || exit 9; '
+              f'exec $K "$@" --config {KCADM_CONFIG}')
+    result = subprocess.run(["docker", "exec", "-i", KEYCLOAK, "bash", "-c", script, "kcadm", *args],
+                            input=stdin, capture_output=True, text=True, check=False)
+    if check and result.returncode != 0:
+        raise SystemExit(f"kcadm {' '.join(args[:2])}: {result.stderr.strip().splitlines()[-1:]}")
+    return result
+
+
+def mappers(audience: bool) -> list[dict]:
+    result = [{
+        "name": "bao_key", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
+        "config": {"user.attribute": "bao_key", "claim.name": "bao_key", "jsonType.label": "String",
+                   "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"},
+    }]
+    if audience:
+        result.append({
+            "name": "aud zugang", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+            "config": {"included.custom.audience": "zugang", "access.token.claim": "true",
+                       "id.token.claim": "false"},
+        })
+    return result
+
+
+def client(client_id: str, audience: bool = True, lifespan: int | None = None) -> dict:
+    return {
+        "clientId": client_id, "protocol": "openid-connect", "publicClient": True, "enabled": True,
+        "directAccessGrantsEnabled": True, "standardFlowEnabled": False, "implicitFlowEnabled": False,
+        "fullScopeAllowed": False, "defaultClientScopes": ["basic"], "optionalClientScopes": [],
+        "attributes": {"access.token.lifespan": str(lifespan)} if lifespan else {},
+        "protocolMappers": mappers(audience),
+    }
+
+
+def realm(name: str, private_pem: str, clients: list[dict], users: list[dict]) -> dict:
+    return {
+        "realm": name, "enabled": True, "accessTokenLifespan": 60, "sslRequired": "none",
+        "registrationAllowed": False, "clients": clients,
+        "users": [{"id": u["id"], "username": u["username"], "enabled": True, "emailVerified": True,
+                   "firstName": u["username"], "lastName": "Test", "email": f"{u['username']}@zugang.test",
+                   "credentials": [{"type": "password", "value": u["password"], "temporary": False}]}
+                  for u in users],
+        "components": {"org.keycloak.keys.KeyProvider": [{
+            "name": "zugang-rsa", "providerId": "rsa",
+            "config": {"privateKey": [private_pem], "priority": ["500"], "algorithm": ["RS256"],
+                       "active": ["true"], "enabled": ["true"]},
+        }]},
+    }
+
+
+def declare_bao_key(realm_name: str) -> None:
+    """bao_key im User-Profile anlegen: nur Admins sehen und ändern es (die Person selbst nicht)."""
+    profile = json.loads(kcadm("get", "users/profile", "-r", realm_name).stdout)
+    profile["attributes"] = [a for a in profile["attributes"] if a["name"] != "bao_key"]
+    profile["attributes"].append({"name": "bao_key", "displayName": "bao_key", "multivalued": False,
+                                  "permissions": {"view": ["admin"], "edit": ["admin"]},
+                                  "validations": {"pattern": {"pattern": "^p-[0-9a-f]{32}$",
+                                                              "error-message": "bao_key ungültig"}}})
+    kcadm("update", "users/profile", "-r", realm_name, "-f", "-", stdin=json.dumps(profile))
+
+
+def set_bao_key(realm_name: str, user: dict) -> None:
+    current = json.loads(kcadm("get", f"users/{user['id']}", "-r", realm_name).stdout)
+    current.setdefault("attributes", {})["bao_key"] = [user["bao_key"]]
+    kcadm("update", f"users/{user['id']}", "-r", realm_name, "-f", "-", stdin=json.dumps(current))
+
+
+def main() -> int:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption()).decode()
+    public_pem = key.public_key().public_bytes(serialization.Encoding.PEM,
+                                               serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    users = []
+    for username in ("zugang-a", "zugang-b"):
+        user_id = str(uuid.uuid4())
+        users.append({"username": username, "id": user_id, "password": secrets.token_urlsafe(24),
+                      "bao_key": "p-" + hashlib.sha256(user_id.encode()).hexdigest()[:32]})
+    person_a = users[0]
+
+    try:
+        for name in REALMS:
+            if kcadm("get", f"realms/{name}", "--fields", "realm", check=False).returncode == 0:
+                kcadm("delete", f"realms/{name}")
+        kcadm("create", "realms", "-f", "-", stdin=json.dumps(realm(
+            "zugang-test", private_pem,
+            [client("zugang-test"), client("zugang-kurz", lifespan=10), client("zugang-ohne-aud", audience=False)],
+            users)))
+        # Fremder Issuer: Person A mit gleichem bao_key, gleicher Client und Schlüssel.
+        fremd_a = {**person_a, "id": str(uuid.uuid4())}
+        kcadm("create", "realms", "-f", "-", stdin=json.dumps(realm(
+            "zugang-fremd", private_pem, [client("zugang-test")], [fremd_a])))
+        for name, members in (("zugang-test", users), ("zugang-fremd", [fremd_a])):
+            declare_bao_key(name)
+            for user in members:
+                set_bao_key(name, user)
+    finally:
+        subprocess.run(["docker", "exec", KEYCLOAK, "rm", "-f", KCADM_CONFIG], capture_output=True, check=False)
+
+    admin.write_secret(PERSONEN_DATEI, json.dumps({u["username"]: u for u in users}, indent=1))
+    admin.write_secret(admin.JWT_PUBKEY, public_pem)
+    print(f"Realms {', '.join(REALMS)} angelegt; Testpersonen in {PERSONEN_DATEI} (0600); "
+          f"öffentlicher Schlüssel in {admin.JWT_PUBKEY}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

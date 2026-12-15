@@ -40,14 +40,37 @@ Policy `keycloak-encrypt` (`keycloak-encrypt.hcl`): nur `transit/encrypt/p-*` mi
 python3 openbao/bao_admin.py keycloak-token
 ```
 
+## JWT-Anmeldung (Öffnen nur für die eigene Person)
+
+Wer ein Keycloak-Token mit `aud=zugang` und Claim `bao_key` vorlegt, bekommt über die Rolle `zugang` ein
+OpenBao-Token, das nur `transit/decrypt/<bao_key>` darf (Policy `zugang-decrypt.hcl`, Platzhalter über den
+Alias-Namen). Das Token lebt höchstens 60 s, ist nicht verlängerbar (ohne default-Policy) und nur einmal nutzbar.
+Geprüft werden Signatur, Issuer, `aud`, `exp` (5 s Toleranz) und die Form `p-*` des `bao_key`.
+
+Schlüssel: fester öffentlicher Schlüssel statt JWKS. Grund: Keycloak muss dafür nicht ins Netz `hka-tresor`, und
+OpenBao baut keine Verbindung nach außen auf. Nachteil: Dreht Keycloak den Schlüssel, `bao_admin.py jwt` neu
+ausführen.
+
+Bis die Keycloak-Erweiterung da ist, kommt `bao_key` aus einem User-Attribut (nur Admins dürfen es sehen und ändern,
+Form `^p-[0-9a-f]{32}$`) und einem Standard-Mapper, und zwar nur in eigenen Test-Realms ohne AD:
+
+```bash
+python3 openbao/testrealm.py           # Realms zugang-test und zugang-fremd, Personen zugang-a/-b
+python3 openbao/bao_admin.py jwt       # Issuer, Schlüssel, Rolle zugang, Policy zugang-decrypt
+python3 openbao/pruefen_jwt.py         # gut 1 Minute
+```
+
+Passwörter der Testpersonen nur in `~/.config/hka-openbao/testpersonen.json` (0600). Der Realm `hka` bleibt unberührt.
+
 ## Notfall
 
 | Lage | Befehl | Wirkung | Zurück |
 |---|---|---|---|
 | Keycloak-Token könnte bekannt sein | `bao_admin.py sperren` | Token widerrufen, Keycloak verschlüsselt nichts mehr | `bao_admin.py keycloak-token` |
+| Öffnen stoppen | `bao_admin.py jwt-sperren` | Rolle `zugang` gelöscht, niemand bekommt ein Token zum Entschlüsseln | `bao_admin.py jwt` |
 | Alles anhalten | `bao_admin.py versiegeln` | OpenBao versiegelt, niemand ver- oder entschlüsselt | `bao_admin.py unseal` |
 
-Beides geht sofort und ist umkehrbar. Schlüssel werden nicht gelöscht (`deletion_allowed` bleibt aus).
+Alles geht sofort und ist umkehrbar. Schlüssel werden nicht gelöscht (`deletion_allowed` bleibt aus).
 
 ## Prüfen
 
