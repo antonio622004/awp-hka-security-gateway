@@ -71,13 +71,15 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     role_mapper = role_mapper if role_mapper is not None else (
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
     )
-    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132)
+    app_sessions = AppSessionStore(redis, app_seconds=settings.session_seconds)  # P16: Sitzung je App-Host
+    # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132). Endet eine Session dabei
+    # (invalid_grant), enden wie beim Abmelden auch ihre App-IDs (P16).
     sessions = RefreshingSessionStore(
         RedisSessionStore(redis, idle_seconds=settings.idle_seconds, absolute_seconds=settings.session_seconds,
                           touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
         oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
+        on_end=app_sessions.end_all,
     )
-    app_sessions = AppSessionStore(redis, app_seconds=settings.session_seconds)  # P16: Sitzung je App-Host
     login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
     assertions = Assertions(settings.signing_key, issuer, settings.portal_audience,
