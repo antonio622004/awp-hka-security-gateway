@@ -3,7 +3,7 @@
 
 1. Secrets in server/.secrets/ (Ordner 0700, Dateien 0444), nur wenn sie fehlen:
    signing-key.pem (RSA 3072, PKCS#8), registry-service-token (zufällig), bwsync-credentials.key (Fernet),
-   oidc-client-secret (Secret des Clients "portal" aus keycloak/hka-realm.json).
+   oidc-client-secret (zufällig; Gateway und Keycloak lesen dieselbe Datei).
 2. server/.env aus server/.env.example mit absoluten Pfaden und zufälligem Keycloak-Admin-Passwort,
    nur wenn server/.env fehlt.
 3. Datenordner des Portals ../awp-hka-intranet-portal/.local/portal/{manifests,status,registry,backup}; unter Linux
@@ -20,7 +20,6 @@ Es werden keine Secret-Inhalte ausgegeben.
 from __future__ import annotations
 
 import base64
-import json
 import os
 import secrets
 import shutil
@@ -33,7 +32,6 @@ SERVER = ROOT / "server"
 SECRETS = SERVER / ".secrets"
 ENV_FILE = SERVER / ".env"
 ENV_EXAMPLE = SERVER / ".env.example"
-REALM = ROOT / "keycloak" / "hka-realm.json"
 PORTAL = ROOT.parent / "awp-hka-intranet-portal"
 PORTAL_DATA = PORTAL / ".local" / "portal"
 PORTAL_SUBDIRS = ("manifests", "status", "registry", "backup", "backup/requests")  # backup: Monitor (HKA-85)
@@ -62,20 +60,12 @@ def signing_key() -> bytes:
                              serialization.NoEncryption())
 
 
-def oidc_client_secret() -> bytes:
-    realm = json.loads(REALM.read_text(encoding="utf-8"))
-    for client in realm.get("clients", []):
-        if client.get("clientId") == "portal" and client.get("secret"):
-            return client["secret"].encode()
-    raise SystemExit(f"{REALM.relative_to(ROOT)}: Client \"portal\" ohne Secret")
-
-
 # Datei in server/.secrets/ -> Erzeuger (nur aufgerufen, wenn die Datei fehlt)
 SECRET_FILES = {
     "signing-key.pem": signing_key,
     "registry-service-token": lambda: secrets.token_urlsafe(32).encode(),
     "bwsync-credentials.key": lambda: base64.urlsafe_b64encode(os.urandom(32)),
-    "oidc-client-secret": oidc_client_secret,
+    "oidc-client-secret": lambda: secrets.token_urlsafe(32).encode(),
 }
 
 
