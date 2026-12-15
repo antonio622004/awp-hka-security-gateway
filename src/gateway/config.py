@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from .app_hosts import valid_app_domain
+
 
 class ConfigError(ValueError):
     pass
@@ -98,6 +100,8 @@ class Settings:
     max_inflight: int = 256
     queue_seconds: float = 2.0
     adapter_url: str | None = None
+    # P16: eigene Adresse je App unter dieser Domain (z. B. apps.localhost); leer = Apps nur unter /apps/<slug>/
+    app_domain: str = ""
 
     def __post_init__(self):
         if self.lang_cookie is None:
@@ -152,6 +156,8 @@ class Settings:
             raise ConfigError("Logout return must belong to the configured gateway")
         if self.oidc.idp_hint is not None and not IDP_ALIAS.fullmatch(self.oidc.idp_hint):
             raise ConfigError("GW_IDP_HINT must be the alias of an identity provider (a-z, 0-9, -)")
+        if self.app_domain and not valid_app_domain(self.app_domain):
+            raise ConfigError("GW_APP_DOMAIN must be a lower-case host name without scheme, port or path")
 
     @classmethod
     def from_env(cls):
@@ -216,5 +222,6 @@ class Settings:
             queue_seconds=float(os.environ.get("GW_QUEUE_SECONDS", "2")),
             registry_url=os.environ.get("GW_REGISTRY_URL"),
             adapter_url=os.environ.get("GW_ADAPTER_URL"),
+            app_domain=os.environ.get("GW_APP_DOMAIN", "").strip(),
             registry_token_file=optional_path("GW_REGISTRY_SERVICE_TOKEN_FILE"),
         )
