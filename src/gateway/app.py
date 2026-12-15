@@ -11,7 +11,7 @@ import logging
 import re
 import secrets
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -40,7 +40,8 @@ from .proxy import AppProxy, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
-from .app_hosts import APP_HOST_ROUTE, SCOPE_PATH, SCOPE_SLUG, AppHostRouting
+from .app_hosts import APP_HOST_ROUTE, SCOPE_PATH, SCOPE_SLUG, AppHostRouting, valid_slug
+from .app_sessions import (HANDOVER_ROUTE, REDEEM_PATH, STATE_SECONDS, AppSessionStore, app_path, new_id)
 
 log = logging.getLogger("gateway.access")
 
@@ -73,6 +74,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                           touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
         oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
     )
+    app_sessions = AppSessionStore(redis, app_seconds=settings.session_seconds)  # P16: Sitzung je App-Host
     login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
     assertions = Assertions(settings.signing_key, issuer, settings.portal_audience,
@@ -106,6 +108,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.sessions = sessions
     app.state.login_store = login_store
+    app.state.app_sessions = app_sessions
     app.state.assertions = assertions
     app.state.registry = registry
     app.state.portal_proxy = portal_proxy
@@ -249,7 +252,12 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)
     async def forward_to_app(request: Request, slug: str, path: str):
-        return await serve_app(request, slug, path)
+        return await serve_app(request, slug, path, request.cookies.get(settings.cookie_name))
+
+    def app_host(slug: str) -> str:
+        """Host eines App-Hosts wie im ``Host``-Header: ``<slug>.<app-domain>`` mit dem Port des Portals."""
+        port = urlsplit(settings.public_url).port
+        return f"{slug}.{settings.app_domain}" + (f":{port}" if port else "")
 
     if settings.app_domain:
         @app.api_route(APP_HOST_ROUTE, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -257,21 +265,72 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         async def forward_app_host(request: Request):
             """P16: Anfrage an ``<slug>.<app-domain>`` an die App, Pfad ohne ``/apps/<slug>``.
 
-            Ohne Sitzung geht es zur Anmeldung beim Portal (Schritt 3: danach auf den alten Pfad der App; die Übergabe
-            an den App-Host mit Einmal-Code folgt in Schritt 4). Ungültige oder reservierte Namen ergeben 404.
+            Es gilt nur das eigene Cookie des App-Hosts (App-ID), nie das Cookie des Portals. Ohne gültige App-ID geht
+            es zur Übergabe beim Portal-Host. ``/_gateway/…`` beantwortet das Gateway selbst. Ungültige oder
+            reservierte Namen ergeben 404.
             """
             slug, path = request.scope.get(SCOPE_SLUG), request.scope.get(SCOPE_PATH)
             if slug is None or path is None:  # auch: /_gateway/app-host direkt auf dem Portal-Host
                 raise NotFoundError(slug or "")
+            host = request.headers.get("host", "").strip().lower()
+            if path == REDEEM_PATH and request.method == "GET":
+                return await run_in_threadpool(redeem_app_code, request, slug, host)
+            if path.startswith("/_gateway/"):
+                raise NotFoundError(slug)
+            aid = request.cookies.get(settings.app_cookie)
+            sid = await run_in_threadpool(app_sessions.resolve, aid, slug, host) if aid and valid_id(aid) else None
             try:
-                return await serve_app(request, slug, path[1:], upstream_path=path)
+                return await serve_app(request, slug, path[1:], sid, upstream_path=path)
             except LoginRequiredError:
-                return RedirectResponse(settings.public_url + login_url(f"/apps/{slug}{path}"), status_code=302)
+                target = path + (f"?{request.url.query}" if request.url.query else "")
+                return start_handover(slug, target)
 
-    async def serve_app(request: Request, slug: str, path: str, *, upstream_path: str | None = None):
+        def start_handover(slug: str, target: str):
+            """Zum Portal-Host; ``state`` kommt in ein kurzlebiges Cookie dieses App-Hosts."""
+            state = new_id()
+            query = urlencode({"app": slug, "next": app_path(target) or "/", "state": state}, quote_via=quote)
+            response = RedirectResponse(f"{settings.public_url}{HANDOVER_ROUTE}?{query}", status_code=302)
+            set_cookie(response, settings.app_state_cookie, state, max_age=STATE_SECONDS)
+            return response
+
+        def redeem_app_code(request: Request, slug: str, host: str):
+            """Einmal-Code einlösen, eigene App-ID im Cookie setzen und auf den Pfad der App zurück."""
+            code = request.query_params.get("code", "")
+            found = app_sessions.redeem(code, slug, host, request.cookies.get(settings.app_state_cookie)) \
+                if valid_id(code) else None
+            session = sessions.get(found[0]) if found is not None else None
+            if found is None or session is None:
+                log.info(json.dumps({"event": "app_code_rejected", "request_id": request.state.request_id,
+                                     "slug": slug}))
+                raise HTTPException(400, "Invalid or expired app login")
+            response = RedirectResponse(found[1], status_code=302)
+            set_cookie(response, settings.app_cookie, app_sessions.create(session.sid, slug, host))
+            response.delete_cookie(settings.app_state_cookie, path="/", secure=settings.cookie_secure,
+                                   httponly=True, samesite="lax")
+            return response
+
+        @app.get(HANDOVER_ROUTE, include_in_schema=False)
+        def app_login(request: Request, app: str = "", next: str = "/", state: str = ""):
+            """Portal-Host: Einmal-Code für den App-Host ausstellen (P16). Ohne Sitzung erst zur Anmeldung."""
+            target = app_path(next)
+            if not valid_slug(app) or target is None or not valid_id(state):
+                raise HTTPException(400, "Invalid app login request")
+            sid = request.cookies.get(settings.cookie_name)
+            session = sessions.get(sid) if sid and valid_id(sid) else None
+            if session is None:
+                # Nach der Anmeldung vorerst auf den alten Pfad der App; der leitet bei Bedarf wieder hierher.
+                return RedirectResponse(login_url(f"/apps/{app}{target}"), status_code=302)
+            host = app_host(app)
+            code = app_sessions.issue_code(session.sid, app, host, target, state)
+            scheme = urlsplit(settings.public_url).scheme
+            return RedirectResponse(f"{scheme}://{host}{REDEEM_PATH}?code={code}", status_code=302)
+
+    async def serve_app(request: Request, slug: str, path: str, sid: str | None, *,
+                        upstream_path: str | None = None):
         """App aufrufen: Sitzung, Entscheidung des Portals, Herkunft prüfen, weiterleiten.
 
         :param path: Pfad innerhalb der App ohne führenden Slash (``status`` = Statusseite)
+        :param sid: Sitzungs-ID (Portal-Cookie auf ``/apps/…``, über die App-ID auf einem App-Host)
         :param upstream_path: Pfad bei der App; Standard: Pfad der Anfrage (``/apps/<slug>/…``)
         """
         if registry is None or proxy is None:
@@ -289,7 +348,6 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
 
         def authorize():
             # Synchronous Redis + registry HTTP calls must stay off the event loop.
-            sid = request.cookies.get(settings.cookie_name)
             session = sessions.get(sid) if sid and valid_id(sid) else None
             if session is None:
                 raise LoginRequiredError
@@ -478,6 +536,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         elif not session.csrf_matches(csrf):
             raise HTTPException(400, "Invalid CSRF token")
         sessions.delete(session.sid)
+        app_sessions.end_all(session.sid)  # P16: auch alle App-IDs dieser Sitzung
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
         page = None

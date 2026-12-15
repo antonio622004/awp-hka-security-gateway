@@ -84,6 +84,9 @@ class Settings:
     cookie_name: str = "__Host-hka_gateway_sid"
     login_cookie: str = "__Host-hka_gateway_login"
     lang_cookie: str | None = None  # Standard: __Host-hka_gateway_lang, ohne Secure hka_gateway_lang
+    # P16: Cookie je App-Host (eigene App-ID) und kurzlebiges state-Cookie der Übergabe; Standard wie lang_cookie
+    app_cookie: str | None = None
+    app_state_cookie: str | None = None
     portal_audience: str = "hka-portal-ui"
     demo_enabled: bool = False
     roles_file: Path | None = None
@@ -106,6 +109,11 @@ class Settings:
     def __post_init__(self):
         if self.lang_cookie is None:
             object.__setattr__(self, "lang_cookie", "__Host-hka_gateway_lang" if self.cookie_secure else "hka_gateway_lang")
+        if self.app_cookie is None:
+            object.__setattr__(self, "app_cookie", "__Host-hka_gateway_app" if self.cookie_secure else "hka_gateway_app")
+        if self.app_state_cookie is None:
+            object.__setattr__(self, "app_state_cookie",
+                               "__Host-hka_gateway_app_state" if self.cookie_secure else "hka_gateway_app_state")
         if bool(self.registry_url) != bool(self.registry_token_file):
             raise ConfigError("Registry URL and service token file must be configured together")
         if self.portal_upstream and (self.registry_url != self.portal_upstream or not self.registry_token_file):
@@ -133,7 +141,8 @@ class Settings:
         if not self.cookie_secure and urlsplit(self.public_url).hostname not in ("localhost", "127.0.0.1", "::1"):
             raise ConfigError("Insecure cookies are only permitted on loopback")
         if not self.cookie_secure and any(
-            name.startswith("__Host-") for name in (self.cookie_name, self.login_cookie, self.lang_cookie)
+            name.startswith("__Host-") for name in (self.cookie_name, self.login_cookie, self.lang_cookie,
+                                                   self.app_cookie, self.app_state_cookie)
         ):
             raise ConfigError("__Host- cookies require Secure")
         if not 1 <= self.session_seconds <= 86400 or not 1 <= self.assertion_seconds <= 300:

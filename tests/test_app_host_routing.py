@@ -1,9 +1,11 @@
 """P16 Schritt 3: Mit ``GW_APP_DOMAIN`` geht eine Anfrage an ``<slug>.<app-domain>`` an die App, ohne Pfad-Präfix.
 
-Ohne Sitzung geht es zur Anmeldung beim Portal (der Einmal-Code für den App-Host folgt in Schritt 4). Ohne Schalter
-bleibt alles wie bisher. Der alte Pfad ``/apps/<slug>/`` auf dem Portal-Host läuft parallel weiter.
+Seit Schritt 4 gilt auf dem App-Host nur dessen eigenes Cookie (App-ID); ohne gültige App-ID geht es zur Übergabe beim
+Portal-Host (Ablauf in ``test_app_handover.py``). Ohne Schalter bleibt alles wie bisher. Der alte Pfad
+``/apps/<slug>/`` auf dem Portal-Host läuft parallel weiter.
 """
 from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -85,10 +87,25 @@ def session_cookie(app, cfg):
     return {"Cookie": f"{cfg.cookie_name}={session.sid}"}
 
 
+def app_cookie(app, cfg, slug="kurse", host="kurse.apps.localhost:18080"):
+    """Cookie eines App-Hosts mit eigener App-ID (wie nach der Übergabe in Schritt 4)."""
+    session = app.state.sessions.create("subject-1", "Name", frozenset({"student"}))
+    return {"Cookie": f"{cfg.app_cookie}={app.state.app_sessions.create(session.sid, slug, host)}"}
+
+
+def assert_handover(response, next_path):
+    """Weiterleitung zur Übergabe beim Portal-Host (Schritt 4)."""
+    assert response.status_code == 302
+    location = urlsplit(response.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == PORTAL + "/_gateway/app-login"
+    query = parse_qs(location.query)
+    assert query["app"] == ["kurse"] and query["next"] == [next_path] and len(query["state"][0]) == 43
+
+
 def test_app_host_forwards_without_path_prefix(gateway, cfg):
     app, calls = gateway()
     with TestClient(app, base_url=KURSE, follow_redirects=False) as browser:
-        response = browser.get("/kapitel/1?seite=2", headers=session_cookie(app, cfg))
+        response = browser.get("/kapitel/1?seite=2", headers=app_cookie(app, cfg))
     assert response.status_code == 200 and response.json() == {"ok": True}
     assert [str(r.url) for r in calls.apps] == ["http://app-kurse:8080/kapitel/1?seite=2"]
     assert [r.url.path for r in calls.registry] == ["/internal/apps/kurse/authorize"]
@@ -105,7 +122,7 @@ def test_app_host_forwards_without_path_prefix(gateway, cfg):
 def test_app_host_root_path(gateway, cfg):
     app, calls = gateway()
     with TestClient(app, base_url=KURSE, follow_redirects=False) as browser:
-        assert browser.get("/", headers=session_cookie(app, cfg)).status_code == 200
+        assert browser.get("/", headers=app_cookie(app, cfg)).status_code == 200
     assert str(calls.apps[0].url) == "http://app-kurse:8080/"
 
 
@@ -113,23 +130,22 @@ def test_app_host_without_session_goes_to_portal_login(gateway):
     app, calls = gateway()
     with TestClient(app, base_url=KURSE, follow_redirects=False) as browser:
         response = browser.get("/kapitel/1?seite=2")
-    assert response.status_code == 302
-    assert response.headers["location"] == PORTAL + "/login?next=/apps/kurse/kapitel/1"
+    assert_handover(response, "/kapitel/1?seite=2")
     assert calls.registry == calls.apps == calls.portal == []
 
 
 def test_app_host_with_unknown_session_goes_to_portal_login(gateway, cfg):
     app, calls = gateway()
     with TestClient(app, base_url=KURSE, follow_redirects=False) as browser:
-        response = browser.get("/", headers={"Cookie": f"{cfg.cookie_name}={'x' * 43}"})
-    assert response.status_code == 302 and response.headers["location"] == PORTAL + "/login?next=/apps/kurse/"
+        response = browser.get("/", headers={"Cookie": f"{cfg.app_cookie}={'x' * 43}"})
+    assert_handover(response, "/")
     assert calls.apps == []
 
 
 def test_unregistered_slug_is_404(gateway, cfg):
     app, calls = gateway()
     with TestClient(app, base_url="http://noten.apps.localhost:18080", follow_redirects=False) as browser:
-        response = browser.get("/", headers=session_cookie(app, cfg))
+        response = browser.get("/", headers=app_cookie(app, cfg, "noten", "noten.apps.localhost:18080"))
     assert response.status_code == 404
     assert [r.url.path for r in calls.registry] == ["/internal/apps/noten/authorize"]
     assert calls.apps == calls.portal == []
@@ -148,7 +164,7 @@ def test_invalid_or_reserved_app_host_is_404_and_never_the_portal(gateway, cfg, 
 def test_app_host_rejects_cross_site_writes(gateway, cfg):
     app, calls = gateway()
     with TestClient(app, base_url=KURSE, follow_redirects=False) as browser:
-        headers = session_cookie(app, cfg)
+        headers = app_cookie(app, cfg)
         assert browser.post("/speichern", headers={**headers, "Sec-Fetch-Site": "same-site"}).status_code == 403
         assert browser.post("/speichern", headers={**headers, "Origin": "http://noten.apps.localhost:18080"}
                             ).status_code == 403
@@ -202,8 +218,8 @@ def test_portal_on_the_app_domain_itself_keeps_working(gateway, cfg):
     """Lokal wie im P16-Plan: Portal auf ``localhost``, Apps unter ``<slug>.localhost``."""
     app, calls = gateway(replace(cfg, app_domain="localhost"))
     with TestClient(app, base_url=PORTAL, follow_redirects=False) as browser:
-        headers = session_cookie(app, cfg)
-        assert browser.get("/", headers=headers).status_code == 200
+        assert browser.get("/", headers=session_cookie(app, cfg)).status_code == 200
+        headers = app_cookie(app, cfg, "kurse", "kurse.localhost:18080")
         assert browser.get("/seite", headers={**headers, "Host": "kurse.localhost:18080"}).status_code == 200
     assert [r.url.path for r in calls.portal] == ["/"]
     assert [str(r.url) for r in calls.apps] == ["http://app-kurse:8080/seite"]

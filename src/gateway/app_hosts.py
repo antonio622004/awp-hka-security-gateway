@@ -25,6 +25,8 @@ _PORT: Final = re.compile(r":[0-9]{1,5}")
 APP_HOST_ROUTE: Final = "/_gateway/app-host"
 SCOPE_SLUG: Final = "gateway.app_host.slug"
 SCOPE_PATH: Final = "gateway.app_host.path"
+#: CSS und Schriften der Fehlerseiten des Gateways: auch auf App-Hosts vom Gateway, nie von der App
+KIT_PREFIX: Final = "/_gateway/kit/"
 
 
 def valid_slug(slug: object) -> bool:
@@ -97,7 +99,7 @@ class AppHostRouting:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             host = Headers(scope=scope).get("host")
-            if under_app_domain(host, self.app_domain):
+            if under_app_domain(host, self.app_domain) and not scope["path"].startswith(KIT_PREFIX):
                 original_path = scope["path"]
                 scope = dict(scope, path=APP_HOST_ROUTE, raw_path=APP_HOST_ROUTE.encode("ascii"))
                 scope[SCOPE_SLUG] = slug_from_host(host, self.app_domain)
