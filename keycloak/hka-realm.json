@@ -434,7 +434,7 @@
       "name": "HKA Portal (dev)",
       "enabled": true,
       "publicClient": false,
-      "secret": "dev-portal-secret",
+      "secret": "${KC_PORTAL_CLIENT_SECRET}",
       "clientAuthenticatorType": "client-secret",
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
