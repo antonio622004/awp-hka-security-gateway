@@ -154,7 +154,7 @@ Standardwerte aus `gateway/compose.yml` (lokal); die VM überschreibt sie in `vm
 | `GW_OIDC_DISCOVERY_URL` | Discovery intern | `http://keycloak:8080/realms/hka/.well-known/…` |
 | `GW_OIDC_CLIENT_ID` | Client im Realm | `portal` |
 | `GW_IDP_HINT` | Alias des IdP in Keycloak (`hka-shibboleth`): Anmeldung direkt dorthin, `/login?lokal` ohne | leer (Maske) |
-| `GW_APP_DOMAIN` | P16 (vorbereitet, noch ohne Wirkung): eigene Adresse je App `<slug>.<app-domain>`, z. B. `apps.localhost` | leer (Apps unter `/apps/<slug>/`) |
+| `GW_APP_DOMAIN` | P16 (im Aufbau): jede App zusätzlich unter `<slug>.<app-domain>` ohne Pfad-Präfix, z. B. `kurse.apps.localhost`; ohne Sitzung zur Anmeldung beim Portal. Das Portal darf nicht unter dieser Domain liegen | leer (Apps nur unter `/apps/<slug>/`) |
 | `GW_SESSION_SECONDS` / `GW_SESSION_IDLE_SECONDS` | höchstens / Leerlauf | 8 h / 30 min |
 | `GW_ASSERTION_SECONDS` | Laufzeit einer Assertion | 60 s |
 | `GW_ROLES_REFRESH_SECONDS` | Rollen höchstens so alt, dann neu bei Keycloak lesen (1–60; nicht in Compose) | 30 s |

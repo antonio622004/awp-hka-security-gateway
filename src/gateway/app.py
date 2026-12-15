@@ -40,6 +40,7 @@ from .proxy import AppProxy, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
+from .app_hosts import APP_HOST_ROUTE, SCOPE_PATH, SCOPE_SLUG, AppHostRouting
 
 log = logging.getLogger("gateway.access")
 
@@ -111,7 +112,12 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     app.state.proxy = proxy
     app.state.overload = overload
     app.state.adapter_link = adapter_link
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(settings.public_url).hostname, *settings.internal_hosts])
+    app_hosts = [f"*.{settings.app_domain}"] if settings.app_domain else []
+    if settings.app_domain:
+        # P16: eigene Adresse je App. Innerhalb von TrustedHostMiddleware (zuerst hinzugefügt = weiter innen).
+        app.add_middleware(AppHostRouting, app_domain=settings.app_domain)
+    app.add_middleware(TrustedHostMiddleware,
+                       allowed_hosts=[urlsplit(settings.public_url).hostname, *settings.internal_hosts, *app_hosts])
 
     @app.middleware("http")
     async def headers_and_log(request, call_next):
@@ -243,6 +249,31 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                    include_in_schema=False)
     async def forward_to_app(request: Request, slug: str, path: str):
+        return await serve_app(request, slug, path)
+
+    if settings.app_domain:
+        @app.api_route(APP_HOST_ROUTE, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                       include_in_schema=False)
+        async def forward_app_host(request: Request):
+            """P16: Anfrage an ``<slug>.<app-domain>`` an die App, Pfad ohne ``/apps/<slug>``.
+
+            Ohne Sitzung geht es zur Anmeldung beim Portal (Schritt 3: danach auf den alten Pfad der App; die Übergabe
+            an den App-Host mit Einmal-Code folgt in Schritt 4). Ungültige oder reservierte Namen ergeben 404.
+            """
+            slug, path = request.scope.get(SCOPE_SLUG), request.scope.get(SCOPE_PATH)
+            if slug is None or path is None:  # auch: /_gateway/app-host direkt auf dem Portal-Host
+                raise NotFoundError(slug or "")
+            try:
+                return await serve_app(request, slug, path[1:], upstream_path=path)
+            except LoginRequiredError:
+                return RedirectResponse(settings.public_url + login_url(f"/apps/{slug}{path}"), status_code=302)
+
+    async def serve_app(request: Request, slug: str, path: str, *, upstream_path: str | None = None):
+        """App aufrufen: Sitzung, Entscheidung des Portals, Herkunft prüfen, weiterleiten.
+
+        :param path: Pfad innerhalb der App ohne führenden Slash (``status`` = Statusseite)
+        :param upstream_path: Pfad bei der App; Standard: Pfad der Anfrage (``/apps/<slug>/…``)
+        """
         if registry is None or proxy is None:
             raise HTTPException(503, "App routing is not configured")
 
@@ -284,7 +315,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             raise ForbiddenError(slug)
         assertion = await run_in_threadpool(assertions.mint_app, session, descriptor)
         request.state.app_forwarded = True
-        return await proxy.forward(request, slug, assertion, language=language_of(request))
+        return await proxy.forward(request, slug, assertion, language=language_of(request), path=upstream_path)
 
     # Konten verknüpfen (bwSync&Share, z. B. aus SyncShare): GET Status, POST start/poll, DELETE trennen.
     # JSON-API für fetch() einer Seite auf GW_PUBLIC_URL: ohne Session 401 statt Weiterleitung zum Login.

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from .app_hosts import valid_app_domain
+from .app_hosts import under_app_domain, valid_app_domain
 
 
 class ConfigError(ValueError):
@@ -158,6 +158,8 @@ class Settings:
             raise ConfigError("GW_IDP_HINT must be the alias of an identity provider (a-z, 0-9, -)")
         if self.app_domain and not valid_app_domain(self.app_domain):
             raise ConfigError("GW_APP_DOMAIN must be a lower-case host name without scheme, port or path")
+        if under_app_domain(urlsplit(self.public_url).hostname, self.app_domain):
+            raise ConfigError("GW_PUBLIC_URL must not lie under GW_APP_DOMAIN (apps need their own origins)")
 
     @classmethod
     def from_env(cls):

@@ -64,7 +64,7 @@ class AppProxy:
 
     async def forward(
         self, request: Request, slug: str, assertion: str, *, navigation_token: str | None = None,
-        language: str | None = None,
+        language: str | None = None, path: str | None = None,
     ) -> Response:
         """Anfrage unverändert im Pfad an die App weitergeben und die Antwort durchreichen.
 
@@ -72,13 +72,15 @@ class AppProxy:
         :param slug: Slug der App
         :param assertion: Token, ersetzt jede mitgeschickte Kopfzeile ``X-Portal-Assertion``
         :param language: ``de`` oder ``en``; ersetzt ``Accept-Language`` (die Wahl der Person steht in einem Cookie, das nicht weitergegeben wird)
+        :param path: Pfad bei der App, Standard: Pfad der Anfrage (App-Hosts, P16: ohne ``/apps/<slug>``)
         :return: Antwort der App ohne ``Set-Cookie``
         :rtype: Response
         :raises HTTPException: 413 bei zu großem Body, 504 bei Zeitüberschreitung, 502 bei anderen Fehlern
         :raises UnavailableError: Falls der Container nicht erreichbar ist
         """
         base: Final = self.cfg.upstream_for(slug)
-        target: Final = base + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        target: Final = (base + (request.url.path if path is None else path)
+                         + (f"?{request.url.query}" if request.url.query else ""))
         body: Final = await self._read_body(request)
         headers = self._request_headers(request, assertion, language)
         if navigation_token is not None:
