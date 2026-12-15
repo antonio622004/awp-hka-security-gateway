@@ -168,7 +168,7 @@ def test_app_host_rejects_cross_site_writes(gateway, cfg):
         assert browser.post("/speichern", headers={**headers, "Sec-Fetch-Site": "same-site"}).status_code == 403
         assert browser.post("/speichern", headers={**headers, "Origin": "http://noten.apps.localhost:18080"}
                             ).status_code == 403
-        assert browser.post("/speichern", headers={**headers, "Sec-Fetch-Site": "same-origin"}).status_code == 200
+        assert browser.post("/speichern", headers={**headers, "Sec-Fetch-Site": "same-origin", "Origin": KURSE}).status_code == 200
     assert [r.url.path for r in calls.apps] == ["/speichern"]
 
 

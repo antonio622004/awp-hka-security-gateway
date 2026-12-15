@@ -36,7 +36,7 @@ from .redirects import login_url, sanitize_return
 from .language import COOKIE_MAX_AGE, LANGUAGES, pick_language
 from . import error_pages
 from .overload import Overload
-from .proxy import AppProxy, is_page_request, is_same_origin
+from .proxy import AppProxy, is_from_origin, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
@@ -50,6 +50,9 @@ PAGE_CSP = "default-src 'self'; object-src 'none'; base-uri 'self'; form-action 
 
 # Abmelde-Bestätigung ohne CSRF-Token im SDK-Dialog: Überschrift und Knopf je Sprache (HKA-101)
 LOGOUT_TEXTS = {"de": ("Abmelden", "Sitzung beenden"), "en": ("Log out", "End session")}
+
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def valid_id(value: str) -> bool:
@@ -259,6 +262,10 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         port = urlsplit(settings.public_url).port
         return f"{slug}.{settings.app_domain}" + (f":{port}" if port else "")
 
+    def app_origin(slug: str) -> str:
+        """Herkunft (``Origin``) eines App-Hosts: Schema des Portals und :func:`app_host`."""
+        return f"{urlsplit(settings.public_url).scheme}://{app_host(slug)}"
+
     if settings.app_domain:
         @app.api_route(APP_HOST_ROUTE, methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                        include_in_schema=False)
@@ -277,6 +284,11 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                 return await run_in_threadpool(redeem_app_code, request, slug, host)
             if path.startswith("/_gateway/"):
                 raise NotFoundError(slug)
+            # Herkunft je Host: schreiben nur von genau diesem App-Host (nicht vom Portal, nicht von anderen Apps)
+            if request.method not in SAFE_METHODS and not is_from_origin(request, app_origin(slug)):
+                log.info(json.dumps({"event": "app_origin_rejected", "request_id": request.state.request_id,
+                                     "slug": slug}))
+                raise ForbiddenError(slug)
             aid = request.cookies.get(settings.app_cookie)
             sid = await run_in_threadpool(app_sessions.resolve, aid, slug, host) if aid and valid_id(aid) else None
             try:
@@ -369,7 +381,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         if denied:
             log.info(json.dumps({"event": denied[0], "request_id": request.state.request_id, "slug": slug}))
             return await portal_error_page(request, session, 403)
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(request):
+        if request.method not in SAFE_METHODS and not is_same_origin(request):
             raise ForbiddenError(slug)
         assertion = await run_in_threadpool(assertions.mint_app, session, descriptor)
         request.state.app_forwarded = True

@@ -223,3 +223,44 @@ def is_same_origin(request: Request) -> bool:
     if origin is None:
         return True
     return urlsplit(origin).netloc == request.headers.get("host", "")
+
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def origin_of(url: str) -> str | None:
+    """Herkunft ``scheme://host[:port]`` einer Adresse, klein geschrieben, ohne Standard-Port; sonst ``None``."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in DEFAULT_PORTS or not parts.hostname or parts.username is not None:
+        return None
+    port_part = f":{port}" if port is not None and port != DEFAULT_PORTS[parts.scheme] else ""
+    return f"{parts.scheme}://{parts.hostname.lower()}{port_part}"
+
+
+def is_from_origin(request: Request, expected: str) -> bool:
+    """P16: Herkunftsprüfung je App-Host für Anfragen mit Seiteneffekt.
+
+    Erlaubt nur, wenn ``Origin`` (oder, wenn er fehlt, ``Referer``) genau ``expected`` ist. Ohne beide gilt die Anfrage
+    nicht als zulässig: Browser schicken bei POST, PUT, PATCH und DELETE immer ``Origin``. Andere App-Hosts derselben
+    App-Domain sind für ``SameSite=Lax`` dieselbe Site; deshalb reicht ``Sec-Fetch-Site`` hier nicht, es darf aber,
+    wenn vorhanden, nur ``same-origin`` sein.
+
+    :param request: Anfrage an einen App-Host
+    :param expected: Herkunft des App-Hosts, z. B. ``https://kurse.apps.example.org``
+    :return: ``True``, wenn die Anfrage von genau diesem App-Host stammt
+    :rtype: bool
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site != "same-origin":
+        return False
+    sent = request.headers.get("origin")
+    if sent is None:
+        sent = request.headers.get("referer")
+    if not sent:
+        return False
+    wanted = origin_of(expected)
+    return wanted is not None and origin_of(sent) == wanted
