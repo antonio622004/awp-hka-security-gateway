@@ -44,6 +44,10 @@ REALMS = ("zugang-test", "zugang-fremd")
 BROWSER_FLOW = "hka-zugang-browser"
 REDIRECT = "http://localhost:9/callback"  # nie aufgerufen: die Prüfung liest nur den Code aus der Weiterleitung
 PERSONEN_DATEI = admin.SECRETS / "testpersonen.json"
+# Schritt 6 (Durchlauf): Gateway als vertraulicher Client mit Client-Scope "zugang" (aud=zugang, bao_key, Benutzername)
+GATEWAY_CLIENT = "zugang-gateway"
+GATEWAY_URL = "http://localhost:18099"  # nie aufgerufen: der Durchlauf liest den Code aus der Weiterleitung
+GATEWAY_SECRET = admin.SECRETS / "zugang-gateway-secret"
 
 
 def kcadm(*args: str, stdin: str = "", check: bool = True) -> subprocess.CompletedProcess:
@@ -79,6 +83,44 @@ def client(client_id: str, audience: bool = True, lifespan: int | None = None) -
         "attributes": {"access.token.lifespan": str(lifespan)} if lifespan else {},
         "protocolMappers": mappers(audience),
     }
+
+
+def benutzername_mapper() -> dict:
+    return {"name": "benutzername", "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-property-mapper",
+            "config": {"user.attribute": "username", "claim.name": "preferred_username", "jsonType.label": "String",
+                       "access.token.claim": "true", "id.token.claim": "true", "userinfo.token.claim": "false"}}
+
+
+def zugang_scope() -> dict:
+    """Client-Scope "zugang": Access-Token mit aud=zugang, bao_key und Benutzername (für den Zugangsdienst)."""
+    return {"name": "zugang", "protocol": "openid-connect",
+            "attributes": {"include.in.token.scope": "true", "display.on.consent.screen": "false"},
+            "protocolMappers": mappers(audience=True) + [benutzername_mapper()]}
+
+
+def gateway_client(secret: str) -> dict:
+    """Vertraulicher Client wie "portal" im Realm hka, aber mit Scope "zugang"; nur im Test-Realm."""
+    return {
+        "clientId": GATEWAY_CLIENT, "protocol": "openid-connect", "publicClient": False, "enabled": True,
+        "clientAuthenticatorType": "client-secret", "secret": secret,
+        "standardFlowEnabled": True, "directAccessGrantsEnabled": False, "implicitFlowEnabled": False,
+        "serviceAccountsEnabled": False, "redirectUris": [GATEWAY_URL + "/oidc/callback"], "webOrigins": [],
+        "fullScopeAllowed": False, "defaultClientScopes": ["basic", "zugang"], "optionalClientScopes": [],
+        "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": GATEWAY_URL + "/"},
+    }
+
+
+def gateway_einrichten(realm_name: str = "zugang-test") -> None:
+    """Scope "zugang" und Client "zugang-gateway" anlegen (Client mit neuem Secret, Datei 0600, nie angezeigt)."""
+    scopes = json.loads(kcadm("get", "client-scopes", "-r", realm_name, "--fields", "id,name").stdout)
+    if not any(s["name"] == "zugang" for s in scopes):
+        kcadm("create", "client-scopes", "-r", realm_name, "-f", "-", stdin=json.dumps(zugang_scope()))
+    for vorhanden in json.loads(kcadm("get", "clients", "-r", realm_name, "-q", f"clientId={GATEWAY_CLIENT}",
+                                      "--fields", "id").stdout):
+        kcadm("delete", f"clients/{vorhanden['id']}", "-r", realm_name)
+    secret = secrets.token_urlsafe(32)
+    kcadm("create", "clients", "-r", realm_name, "-f", "-", stdin=json.dumps(gateway_client(secret)))
+    admin.write_secret(GATEWAY_SECRET, secret)
 
 
 def browser_client() -> dict:
@@ -180,6 +222,7 @@ def main() -> int:
              browser_client()],
             users)))
         zugang_flow("zugang-test")
+        gateway_einrichten("zugang-test")
         # Fremder Issuer: Person A mit gleichem bao_key, gleicher Client und Schlüssel.
         fremd_a = {**person_a, "id": str(uuid.uuid4())}
         kcadm("create", "realms", "-f", "-", stdin=json.dumps(realm(
@@ -199,4 +242,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["gateway"]:   # nur Scope und Gateway-Client im bestehenden Realm (Personen bleiben)
+        try:
+            gateway_einrichten()
+        finally:
+            subprocess.run(["docker", "exec", KEYCLOAK, "rm", "-f", KCADM_CONFIG], capture_output=True, check=False)
+        print(f"Client {GATEWAY_CLIENT} mit Scope zugang angelegt; Secret in {GATEWAY_SECRET} (0600)")
+        sys.exit(0)
     sys.exit(main())

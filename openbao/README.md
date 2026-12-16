@@ -97,4 +97,6 @@ OpenBao einmal neu und löscht am Ende seinen Testschlüssel.
 ```bash
 python3 openbao/pruefen_health.py    # Neustart → versiegelt → unhealthy; Unseal → healthy (gut 30 s)
 python3 openbao/pruefen_audit.py     # Audit an, nur HMAC, nicht über die API änderbar
+python3 openbao/testrealm.py gateway  # einmal: Scope zugang und Client zugang-gateway im Test-Realm
+uv run --offline python openbao/pruefen_durchlauf.py  # Anmeldung mit Häkchen bis zu den Mails (Image hka/adapter:zugang-lokal)
 ```
