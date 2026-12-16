@@ -12,6 +12,9 @@
 #   KC_TRUSTSTORE_PATHS lädt. Die Zertifikatsprüfung bleibt immer an.
 # Ohne Angaben greifen die leeren Platzhalter in keycloak/ohne-ad/.
 #
+# Secret des Clients "portal": nicht im Realm, sondern aus derselben Datei wie beim Gateway (GW_OIDC_CLIENT_SECRET_SOURCE),
+# read-only eingehängt; keycloak/start.sh setzt damit den Platzhalter ${KC_PORTAL_CLIENT_SECRET} beim Realm-Import.
+#
 # Shibboleth der Hochschule als Identity Provider (SAML, HKA-128), nur wenn SHIB_ENABLED=true; sonst wie bisher:
 # - Alle Werte kommen aus der .env (nie ins Repository): Entity-IDs, SSO- und SLO-URL, Signatur-Zertifikat des IdP
 #   (einzeilig, ohne BEGIN/END-Zeilen), Attribut mit dem Benutzernamen (wie sAMAccountName im AD, Standard uid).
@@ -54,6 +57,12 @@ services:
       - type: bind                          # fehlt der Ordner, bricht der Start ab (kein leerer Ersatzordner)
         source: ${AD_TRUSTSTORE_SOURCE:-./ohne-ad/truststore}
         target: /run/keycloak/truststore
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind                          # Secret des Clients "portal": dieselbe Datei wie oidc_secret beim Gateway
+        source: ${GW_OIDC_CLIENT_SECRET_SOURCE:?Pfad zum Secret des Keycloak-Clients fehlt}
+        target: /run/keycloak/portal-client-secret   # liest keycloak/start.sh; Realm: ${KC_PORTAL_CLIENT_SECRET}
         read_only: true
         bind:
           create_host_path: false

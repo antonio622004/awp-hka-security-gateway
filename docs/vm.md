@@ -114,8 +114,8 @@ sudo test -e registry-service-token || python3 -c "import secrets; print(secrets
   | sudo tee registry-service-token >/dev/null
 sudo test -e bwsync-credentials.key || python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(), end='')" \
   | sudo tee bwsync-credentials.key >/dev/null
-# Secret des Clients "portal" aus dem Realm, den Keycloak importiert (Testwert, nur für Testdaten):
-sudo test -e oidc-client-secret || python3 -c "import json; c = [c for c in json.load(open('$HOME/awp/awp-hka-security-gateway/keycloak/hka-realm.json'))['clients'] if c['clientId'] == 'portal'][0]; print(c['secret'], end='')" \
+# Secret des Clients "portal": zufällig wie die anderen; Gateway und Keycloak lesen beide diese Datei
+sudo test -e oidc-client-secret || python3 -c "import secrets; print(secrets.token_urlsafe(32), end='')" \
   | sudo tee oidc-client-secret >/dev/null
 sudo chmod 0444 signing-key.pem registry-service-token bwsync-credentials.key oidc-client-secret
 sudo ls -l /srv/portal/gateway/secrets       # vier Dateien, -r--r--r--
@@ -128,6 +128,12 @@ sudo diff ~/awp/awp-hka-intranet-portal/dev/roles.yml /srv/portal/gateway/roles.
 
 Den Adapter-Schlüssel nie ersetzen, sobald bwSync-Zugänge gespeichert sind (sonst sind sie unlesbar). Die
 Portal-Ordner `/srv/portal/{manifests,status,registry}` gibt es schon (`extras/compose/vm/deploy/README.md`).
+
+**Secret des Clients „portal“.** Gateway und Keycloak lesen dieselbe Datei `oidc-client-secret`
+(`GW_OIDC_CLIENT_SECRET_SOURCE`); Keycloak übernimmt sie beim Realm-Import. Eine vorhandene Datei bleibt gültig. Wird
+sie ersetzt, Gateway und Keycloak zusammen neu starten, sonst passen beide nicht zusammen und die Anmeldung schlägt
+fehl: `sudo docker compose -f vm/compose.yml up -d --no-build --force-recreate keycloak gateway`. Danach melden sich
+alle neu an.
 
 **Raumzeit-Token als Datei.** Der Adapter liest sein Token für Raumzeit aus der Datei `RAUMZEIT_TOKEN_SOURCE`,
 nicht mehr als Wert in `vm/.env`. `vm/.env.example` setzt
