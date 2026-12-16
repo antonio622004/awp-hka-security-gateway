@@ -14,6 +14,10 @@ Fälle: A mit Häkchen bekommt Mails und Kalender; derselbe zug zweimal → 401;
 Recht → 403; B ohne Häkchen → nicht verbunden; Sitzungsende (Schritt 4): Abmelden im Gateway, Abmelden bei Keycloak
 (Event-Listener) und invalid_grant → danach keine Daten, auch nicht mit einem noch unbenutzten zug; Lockvogel (zug von A
 mit sub von B) → 403, danach A gesperrt.
+Mit ``DURCHLAUF_P16=1`` (nur im Branch mit P16) läuft alles mit eingeschaltetem P16-Schalter (``GW_APP_DOMAIN``): Die
+App liegt dann unter ``<slug>.apps.localhost``, jede Sitzung kommt per Übergabe (Einmal-Code, eigene App-ID) dorthin.
+Zusätzlich: App-ID endet mit der Sitzung (Abmelden, invalid_grant), Sprache aus dem Portal gilt in der App, Design-Kit
+auf dem App-Host ohne Cookies und Assertion.
 Aufruf (im Gateway-Ordner): ``uv run --offline python openbao/pruefen_durchlauf.py``. Zeigt keine Passwörter,
 Tokens oder Daten aus dem Fachsystem.
 """
@@ -75,6 +79,8 @@ ISSUER = "http://localhost:8180/realms/zugang-test"
 ADAPTER_IMAGE = os.environ.get("ADAPTER_IMAGE", "hka/adapter:zugang-lokal")
 ADAPTER = "zugang-durchlauf-adapter"
 RECHTE = {"post": ["zugang:exchange"], "ohne": ["bwsync:read"]}
+P16 = os.environ.get("DURCHLAUF_P16") == "1"
+APP_DOMAIN = "apps.localhost"
 ERGEBNISSE: list[bool] = []
 
 
@@ -93,6 +99,8 @@ class Gateway:
         (ordner / "service-token").write_text("d" * 43)
         self.offset = 0.0
         self.assertions: dict[str, list[str]] = {}
+        self.sprachen: list[str] = []
+        self.portal_anfragen: list[httpx.Request] = []
         settings = Settings(
             testrealm.GATEWAY_URL,
             OidcConfig(ISSUER, testrealm.GATEWAY_CLIENT, admin.read_secret(testrealm.GATEWAY_SECRET),
@@ -101,7 +109,8 @@ class Gateway:
             key, cookie_secure=False, cookie_name="dl_sid", login_cookie="dl_login", session_seconds=3600,
             idle_seconds=1800, apps=AppsConfig("http://{slug}.apps.test:8080"), registry_url="http://portal.test",
             registry_token_file=ordner / "service-token", portal_upstream="http://portal.test",
-            zug_pubkey=zugang_pruefung.ZUG_OEFFENTLICH, zugang_tresor_url=tresor_url())
+            zug_pubkey=zugang_pruefung.ZUG_OEFFENTLICH, zugang_tresor_url=tresor_url(),
+            **({"app_domain": APP_DOMAIN} if P16 else {}))
 
         def portal(request: httpx.Request) -> httpx.Response:
             slug = request.url.path.split("/")[3]
@@ -110,14 +119,19 @@ class Gateway:
         def app(request: httpx.Request) -> httpx.Response:
             self.assertions.setdefault(request.url.host.split(".")[0], []).append(
                 request.headers["x-portal-assertion"])
+            self.sprachen.append(request.headers.get("accept-language", ""))
             return httpx.Response(200, json={})
+
+        def portal_seite(request: httpx.Request) -> httpx.Response:
+            self.portal_anfragen.append(request)
+            return httpx.Response(200, headers={"Set-Cookie": "p=1; Path=/"})
 
         self.redis = fakeredis.FakeRedis(decode_responses=True)
         self.registry = RegistryClient(settings.registry_url, settings.registry_token_file,
                                        transport=httpx.MockTransport(portal))
         self.app = create_app(settings, redis_client=self.redis,
                               registry_client=self.registry, app_transport=httpx.MockTransport(app),
-                              portal_transport=httpx.MockTransport(lambda r: httpx.Response(200)),
+                              portal_transport=httpx.MockTransport(portal_seite),
                               clock=lambda: time.time() + self.offset)
         self.issuer = settings.public_url + "/"
 
@@ -187,9 +201,44 @@ def anmelden(client: TestClient, user: str, password: str, *, haekchen_an: bool)
     return client.get(f"{ziel.path}?{ziel.query}").status_code == 302 and "dl_sid" in client.cookies
 
 
+def app_url(slug: str) -> str:
+    """Adresse der App: ``/apps/<slug>/`` oder mit P16 ``http://<slug>.apps.localhost:<port>/``."""
+    if not P16:
+        return f"/apps/{slug}/"
+    teile = urllib.parse.urlsplit(testrealm.GATEWAY_URL)
+    return f"{teile.scheme}://{slug}.{APP_DOMAIN}:{teile.port}/"
+
+
+def app_aufruf(client: TestClient, slug: str) -> tuple[int, str]:
+    """App-Seite aufrufen; mit P16 dabei der Übergabe folgen (App-Host → Portal-Host → Code einlösen → App).
+
+    :return: Status der letzten Antwort und deren ``Location`` (leer ohne Weiterleitung). Endet der Weg bei der
+        Anmeldung (keine Sitzung mehr), ist es die Weiterleitung zu Keycloak.
+    """
+    antwort = client.get(app_url(slug))
+    for _ in range(4):
+        ziel = antwort.headers.get("location", "")
+        if not P16 or antwort.status_code not in (302, 303) or ziel.startswith(ISSUER):
+            break
+        if "/_gateway/app-login?" not in ziel and "/_gateway/app-session?" not in ziel and not ziel.startswith("/"):
+            break
+        if ziel.startswith("/") and not ziel.startswith("/login"):
+            ziel = urllib.parse.urljoin(str(antwort.url), ziel)
+        antwort = client.get(ziel)
+    return antwort.status_code, antwort.headers.get("location", "")
+
+
 def assertion(gateway: Gateway, client: TestClient, slug: str) -> str:
-    assert client.get(f"/apps/{slug}/").status_code == 200
+    status, _ = app_aufruf(client, slug)
+    assert status == 200, status
     return gateway.assertions[slug][-1]
+
+
+def zur_anmeldung(client: TestClient, slug: str) -> bool:
+    """Ob die App ohne Sitzung zur Anmeldung führt (mit P16: die App-ID gilt nicht mehr)."""
+    status, ziel = app_aufruf(client, slug)
+    return status in (302, 303) and (ziel.startswith(ISSUER) or ziel.startswith("/login")
+                                     or "/login?" in ziel)
 
 
 def holen(adapter_url: str, token: str, arten: list[str]):
@@ -298,7 +347,19 @@ def durchlauf() -> int:
 
             check("A meldet sich mit Häkchen am Gateway an (Realm zugang-test)",
                   anmelden(browser_a, "zugang-a", a["password"], haekchen_an=True))
+            if P16:
+                browser_a.get("/sprache/en?next=/")                 # Wahl auf dem Portal-Host
             erste = assertion(gateway, browser_a, "post")
+            if P16:
+                check("P16: App läuft unter post.apps.localhost (Übergabe mit App-ID)",
+                      any(c.name == "hka_gateway_app" and c.domain.startswith("post.") for c in browser_a.cookies.jar))
+                check("P16: Sprache aus dem Portal gilt in der App (en)", gateway.sprachen[-1] == "en",
+                      gateway.sprachen[-1])
+                kit = browser_a.get(app_url("post") + "_portal/static/kit.css")
+                gesendet = gateway.portal_anfragen[-1] if gateway.portal_anfragen else None
+                check("P16: Design-Kit auf dem App-Host vom Portal, ohne Cookies, Assertion und Set-Cookie",
+                      kit.status_code == 200 and "set-cookie" not in kit.headers and gesendet is not None
+                      and "cookie" not in gesendet.headers and "x-portal-assertion" not in gesendet.headers)
             claims = jwt.decode(erste, options={"verify_signature": False})
             check("App mit Recht zugang:exchange bekommt zug (verschlüsselt, 5 Teile)",
                   str(claims.get("zug", "")).count(".") == 4 and claims["scp"] == ["zugang:exchange"])
@@ -348,6 +409,8 @@ def durchlauf() -> int:
             ergebnis = holen(url, unbenutzt, ["mails"])
             check("nach Abmelden im Gateway keine Daten (unbenutzter zug) → 404",
                   typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
+            if P16:
+                check("P16: nach Abmelden gilt die App-ID nicht mehr (zur Anmeldung)", zur_anmeldung(browser_a, "post"))
 
             browser_b2 = gateway.browser()
             browsers.append(browser_b2)
@@ -371,8 +434,7 @@ def durchlauf() -> int:
             time.sleep(1)
             check("Admin-Ende allein meldet nichts (kein LOGOUT-Ereignis)", loeschungen(seit) == 2)
             gateway.offset += 31
-            check("Auffrischung → invalid_grant → neue Anmeldung nötig",
-                  browser_a2.get("/apps/post/").status_code in (302, 303))
+            check("Auffrischung → invalid_grant → neue Anmeldung nötig", zur_anmeldung(browser_a2, "post"))
             check("Gateway meldet loeschen bei invalid_grant", warten_auf(seit, 3) == 3)
             ergebnis = holen(url, unbenutzt, ["mails"])
             check("nach invalid_grant keine Daten → 404", typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
