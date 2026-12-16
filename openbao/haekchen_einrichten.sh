@@ -74,4 +74,10 @@ fi
 if ! ausgabe="$(dienst_compose up -d --build --force-recreate --remove-orphans 2>&1)"; then
   echo "$ausgabe" | tail -20 >&2; exit 1
 fi
-echo "Häkchen mit Zugangsdienst eingerichtet. Prüfen: python3 openbao/pruefen_zugang.py"
+for _ in $(seq 60); do                 # bis beide Eingänge lauschen (sonst scheitern Proben gleich danach)
+  docker logs zugang 2>&1 | grep -q '^zugang: bereit' && break
+  sleep 0.5
+done
+docker logs zugang 2>&1 | grep -q '^zugang: bereit' || { echo "Zugangsdienst meldet nicht bereit" >&2; exit 1; }
+echo "Häkchen mit Zugangsdienst eingerichtet. Prüfen: python3 openbao/pruefen_zugang.py," \
+  "pruefen_haekchen_dienst.py, pruefen_netze_dienst.py"
