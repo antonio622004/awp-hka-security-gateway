@@ -19,7 +19,9 @@ from gateway.oidc import OidcClient
 from gateway.registry_client import RegistryClient
 from gateway.zug import ZugangEnde
 
-URL = "http://zugang:8080/loeschen"
+BASIS = "http://zugang:8080"
+URL = BASIS + "/loeschen"
+AKTIV = BASIS + "/aktiv"
 
 
 class Zugang:
@@ -66,7 +68,7 @@ def abmelden(client, cfg):
 
 def test_abmelden_meldet_sub_und_keycloak_sid(stack):
     build, zugang = stack
-    client, cfg, redis, idp, _ = build(zugang_loeschen_url=URL)
+    client, cfg, redis, idp, _ = build(zugang_tresor_url=BASIS)
     login(client, idp)
     schluessel = session_key(client, cfg)
     assert abmelden(client, cfg).status_code in (200, 303)
@@ -76,12 +78,33 @@ def test_abmelden_meldet_sub_und_keycloak_sid(stack):
 
 def test_invalid_grant_meldet_und_beendet_die_sitzung(stack):
     build, zugang = stack
-    client, cfg, _, idp, now = build(zugang_loeschen_url=URL)
+    client, cfg, _, idp, now = build(zugang_tresor_url=BASIS)
     login(client, idp)
     idp.mode = "invalid_grant"
     now[0] += 31
     assert client.get("/apps/noten/").status_code in (302, 303)        # neue Anmeldung nötig
     assert zugang.meldungen == [("POST", URL, {"sub": "subject-1", "sid": "kc-sitzung-1"})]
+
+
+def warten_auf(zugang, anzahl):
+    ende = time.monotonic() + 5
+    while len(zugang.meldungen) < anzahl and time.monotonic() < ende:
+        time.sleep(0.01)
+    return zugang.meldungen
+
+
+def test_auffrischung_meldet_aktiv_im_hintergrund(stack):
+    build, zugang = stack
+    client, cfg, _, idp, now = build(zugang_tresor_url=BASIS)
+    login(client, idp)
+    assert client.get("/apps/noten/").status_code == 200               # Rollen frisch: keine Meldung
+    now[0] += 31
+    assert client.get("/apps/noten/").status_code == 200               # Auffrischung → aktiv
+    assert warten_auf(zugang, 1) == [("POST", AKTIV, {"sub": "subject-1", "sid": "kc-sitzung-1"})]
+    now[0] += 31
+    zugang.antwort = httpx.ConnectError("weg")                          # Dienst weg: Seite trotzdem da
+    assert client.get("/apps/noten/").status_code == 200
+    assert len(warten_auf(zugang, 2)) == 2
 
 
 def test_ohne_einstellung_keine_meldung(stack):
@@ -96,7 +119,7 @@ def test_ohne_einstellung_keine_meldung(stack):
 def test_fehler_beim_melden_halten_das_abmelden_nicht_auf(stack, antwort):
     build, zugang = stack
     zugang.antwort = antwort
-    client, cfg, _, idp, _ = build(zugang_loeschen_url=URL)
+    client, cfg, _, idp, _ = build(zugang_tresor_url=BASIS)
     login(client, idp)
     assert abmelden(client, cfg).status_code in (200, 303)
     assert len(zugang.meldungen) == 1
@@ -105,15 +128,15 @@ def test_fehler_beim_melden_halten_das_abmelden_nicht_auf(stack, antwort):
 
 def test_ohne_sid_im_id_token_keine_meldung(stack):
     build, zugang = stack
-    client, cfg, _, idp, _ = build(zugang_loeschen_url=URL)
+    client, cfg, _, idp, _ = build(zugang_tresor_url=BASIS)
     del idp.claims["sid"]
     login(client, idp)
     abmelden(client, cfg)
     assert zugang.meldungen == []
 
 
-@pytest.mark.parametrize("url", ["ftp://zugang/loeschen", "http:///loeschen", "http://zugang:8080/loeschen?x=1",
-                                 "zugang:8080/loeschen"])
+@pytest.mark.parametrize("url", ["ftp://zugang", "http:///", "http://zugang:8080?x=1", "zugang:8080",
+                                 "http://zugang:8080/loeschen"])
 def test_url_streng(url):
     with pytest.raises(ValueError):
         ZugangEnde(url)

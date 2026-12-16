@@ -18,11 +18,23 @@ verwenden.“, standardmäßig aus.
 - Fehler (OpenBao weg, Token abgelaufen) brechen die Anmeldung nicht ab; die Person ist dann ohne Zugang angemeldet.
 - Einstellungen: `spi-authenticator-hka-zugang-form-bao-url`, `-empfaenger-url`, `-token-datei` (lokale Standards).
 
+Modus (Einstellung `modus` am Schritt `hka-zugang-form` im Ablauf, ohne Neustart umschaltbar):
+- `haekchen` (Standard ohne Einstellung): wie oben, nur mit Häkchen.
+- `automatisch`: **nur für die lokale Demo.** Kein Häkchen. Jede erfolgreiche Anmeldung liefert ab, bei falschem
+  Passwort nichts. Unter dem Anmeldeknopf steht: „Ihr Passwort wird für diese Sitzung verschlüsselt für Exchange und
+  ILIAS im Portal verwendet.“ (de/en). **Betrieb nur mit Einwilligung (Kunde + IT-Sicherheit).**
+- Die Test-Realms stehen auf `automatisch` (`openbao/testrealm.py`, umschalten: `python3 openbao/testrealm.py modus
+  haekchen`). `pruefen_haekchen_dienst.py` und `pruefen_durchlauf.py` schalten selbst auf `haekchen` und zurück.
+- Laufzeit wie die Sitzung: weg beim Abmelden (Keycloak, Gateway), nach Leerlauf (Gateway meldet `aktiv` bei jeder
+  Auffrischung; Dienst `ZUGANG_LEERLAUF_SEKUNDEN` = 1800 + 60), bei `invalid_grant` und spätestens nach der maximalen
+  Keycloak-Sitzung (`ssoSessionMaxLifespan` = `ZUGANG_ABLAUF_SEKUNDEN` = 36000).
+- Prüfen: `python3 openbao/pruefen_automatisch.py`.
+
 Dritter Teil (Sitzungsende): Event-Listener `hka-zugang-ende`. Beim Ereignis `LOGOUT` schickt er `sub` und `sid`
 an den Zugangsdienst (`POST /loeschen`, nur in `hka-tresor`), im Hintergrund; das Abmelden wartet nicht darauf.
 - Nur im Test-Realm eingetragen (`eventsListeners`, `openbao/testrealm.py`), nie in `hka`.
 - Sitzungen, die ein Admin beendet oder die ablaufen, lösen kein `LOGOUT` aus. Dafür meldet das Gateway das Ende
-  selbst, wenn Keycloak die Auffrischung mit `invalid_grant` ablehnt (`GW_ZUGANG_LOESCHEN_URL`), und beim Abmelden.
+  selbst, wenn Keycloak die Auffrischung mit `invalid_grant` ablehnt (`GW_ZUGANG_TRESOR_URL`), und beim Abmelden.
 - Logs nennen nie Person oder Sitzung. Einstellung: `spi-events-listener-hka-zugang-ende-loeschen-url`.
 
 Einrichten und prüfen: `openbao/haekchen_einrichten.sh`, dann `python3 openbao/pruefen_haekchen.py` und

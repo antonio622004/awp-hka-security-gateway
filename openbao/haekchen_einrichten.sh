@@ -39,20 +39,25 @@ ipv4_netz() { docker network inspect "$1" -f '{{range .IPAM.Config}}{{.Subnet}} 
 TRESOR_NETZ="$(ipv4_netz hka-tresor)"; INTERN_NETZ="$(ipv4_netz zugang-intern)"
 [ -n "$TRESOR_NETZ" ] && [ -n "$INTERN_NETZ" ] || { echo "IPv4-Netze nicht gefunden" >&2; exit 1; }
 
-docker exec "$KEYCLOAK" sh -c 'mkdir -p /opt/keycloak/data/zugang && chmod 700 /opt/keycloak/data/zugang'
-docker cp -a "$TOKEN" "$KEYCLOAK:/opt/keycloak/data/zugang/bao-token"   # -a: Besitzer 1000 = keycloak, 0600
-docker exec "$KEYCLOAK" chmod 400 /opt/keycloak/data/zugang/bao-token
-keycloak/erweiterung/bauen.sh >/dev/null
-keycloak/erweiterung/einspielen.sh "$KEYCLOAK"
-python3 openbao/testrealm.py          # erzeugt auch den Realm-Schlüssel neu (jwt-pubkey.pem)
-python3 openbao/bao_admin.py jwt
+# NUR_DIENST=1: nur den Zugangsdienst neu erzeugen (z. B. mit kurzem ZUGANG_LEERLAUF_SEKUNDEN für eine Prüfung);
+# Keycloak, Realm und OpenBao bleiben, wie sie sind.
+if [ "${NUR_DIENST:-0}" != 1 ]; then
+  docker exec "$KEYCLOAK" sh -c 'mkdir -p /opt/keycloak/data/zugang && chmod 700 /opt/keycloak/data/zugang'
+  docker cp -a "$TOKEN" "$KEYCLOAK:/opt/keycloak/data/zugang/bao-token"   # -a: Besitzer 1000 = keycloak, 0600
+  docker exec "$KEYCLOAK" chmod 400 /opt/keycloak/data/zugang/bao-token
+  keycloak/erweiterung/bauen.sh >/dev/null
+  keycloak/erweiterung/einspielen.sh "$KEYCLOAK"
+  python3 openbao/testrealm.py          # erzeugt auch den Realm-Schlüssel neu (jwt-pubkey.pem)
+  python3 openbao/bao_admin.py jwt
+fi
 
 ZUGANG_ENV=(ZUGANG_UID="$(id -u)" ZUGANG_GID="$(id -g)" ZUGANG_TRESOR_NETZ="$TRESOR_NETZ"
             ZUGANG_INTERN_NETZ="$INTERN_NETZ" ZUGANG_ZUG_PRIVAT="$ZUG_SECRETS/zug-privat.pem"
             ZUGANG_KEYCLOAK_PUBKEY="$BAO_SECRETS/jwt-pubkey.pem" ZUGANG_WHEELS="$(cd .. && pwd)/_analyse/wheels"
             # Vorsichtiger Start (2 Anmeldungen je Minute nach dem Start): Die Prüfskripte brauchen gleich viele
             # Anmeldungen, darum lokal nur 1 s. Mit ZUGANG_VORSICHT_SEKUNDEN=600 wie im Betrieb prüfen.
-            ZUGANG_VORSICHT_SEKUNDEN="${ZUGANG_VORSICHT_SEKUNDEN:-1}")
+            ZUGANG_VORSICHT_SEKUNDEN="${ZUGANG_VORSICHT_SEKUNDEN:-1}"
+            ZUGANG_LEERLAUF_SEKUNDEN="${ZUGANG_LEERLAUF_SEKUNDEN:-1860}")
 dienst_compose() { env "${ZUGANG_ENV[@]}" docker compose -f "$ADAPTER/zugang/compose.yml" --profile sim "$@"; }
 docker rm -f zugang-stub >/dev/null 2>&1 || true
 

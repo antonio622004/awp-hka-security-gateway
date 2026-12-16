@@ -46,7 +46,7 @@ class RefreshingSessionStore:
         :param refresh_seconds: Ab diesem Alter werden die Rollen neu gelesen (1 bis ``MAX_ROLE_AGE_SECONDS``)
         :param clock: Uhr, für Tests austauschbar
         :param zug: Baut aus dem Access-Token den ``zug`` für den Zugangsdienst; ``None``: kein ``zug``
-        :param zugang_ende: Meldet das Sitzungsende an den Zugangsdienst; ``None``: keine Meldung
+        :param zugang_ende: Meldet Aktivität und Sitzungsende an den Zugangsdienst; ``None``: keine Meldung
         """
         self._store = store
         self._oidc = oidc
@@ -134,6 +134,8 @@ class RefreshingSessionStore:
         if not self._store.update_roles(session.sid, read_at=session.roles_at, roles=roles, roles_at=now,
                                         id_token=tokens.id_token, refresh_token=tokens.refresh_token, zug=zug):
             return None  # während des Refresh abgemeldet oder abgelaufen
+        if self._ende is not None:
+            self._ende.aktiv(session.sub, tokens.id_token)
         if roles != session.roles:
             logger.info("roles_changed added={} removed={}", sorted(roles - session.roles),
                         sorted(session.roles - roles))

@@ -17,6 +17,7 @@ import importlib.util
 import json
 import re
 import secrets
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -81,6 +82,18 @@ def uebergaben(seit: str) -> int:
 
 
 def main() -> int:
+    """Prüft den Modus haekchen; der Test-Realm steht standardmäßig auf automatisch und wird danach zurückgestellt."""
+    vorher = testrealm.modus_lesen()
+    testrealm.modus_setzen("zugang-test", "haekchen")
+    try:
+        return pruefen()
+    finally:
+        testrealm.modus_setzen("zugang-test", vorher)
+        subprocess.run(["docker", "exec", testrealm.KEYCLOAK, "rm", "-f", testrealm.KCADM_CONFIG],
+                       capture_output=True, check=False)
+
+
+def pruefen() -> int:
     admin.unseal()
     seit = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     personen = json.loads(admin.read_secret(testrealm.PERSONEN_DATEI))

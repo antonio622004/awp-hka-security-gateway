@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
@@ -88,19 +89,25 @@ ENDE_TIMEOUT: Final = httpx.Timeout(2.0, connect=1.0)
 
 
 class ZugangEnde:
-    """Meldet das Sitzungsende an den Zugangsdienst (``POST /loeschen`` mit ``sub`` und ``sid``, Netz ``hka-tresor``).
+    """Hält den Zugangsdienst über die Sitzung auf dem Laufenden (Netz ``hka-tresor``, ``sub`` und ``sid``).
 
-    Aufruf beim Abmelden im Gateway und wenn der IdP die Auffrischung ablehnt (``invalid_grant``). ``sid`` ist die
-    Sitzung bei Keycloak aus dem gespeicherten ID-Token. Scheitert die Meldung, geht das Abmelden trotzdem weiter;
-    der Zugangsdienst löscht den Eintrag spätestens nach seiner Ablaufzeit. Logs nennen nie Person oder Sitzung.
+    * ``POST /loeschen`` beim Abmelden im Gateway und wenn der IdP die Auffrischung ablehnt (``invalid_grant``).
+    * ``POST /aktiv`` bei jeder erfolgreichen Rollen-Auffrischung (alle ``GW_ROLES_REFRESH_SECONDS``, solange die
+      Person etwas tut): Der Dienst beginnt seinen Leerlauf neu und löscht wie das Gateway nach dem Leerlauf.
+
+    ``sid`` ist die Sitzung bei Keycloak aus dem gespeicherten ID-Token. Scheitert eine Meldung, geht alles weiter
+    (``aktiv`` im Hintergrund); der Dienst löscht spätestens nach Leerlauf oder Obergrenze. Logs nennen nie Person
+    oder Sitzung.
     """
 
     def __init__(self, url: str, http: httpx.Client | None = None) -> None:
         teile = urlsplit(url)
-        if teile.scheme not in ("http", "https") or not teile.hostname or teile.query or teile.fragment:
-            raise ValueError("GW_ZUGANG_LOESCHEN_URL must be an http(s) URL without query")
-        self._url = url
+        if (teile.scheme not in ("http", "https") or not teile.hostname or teile.path not in ("", "/")
+                or teile.query or teile.fragment):
+            raise ValueError("GW_ZUGANG_TRESOR_URL must be an http(s) origin, e.g. http://zugang:8080")
+        self._url = url.rstrip("/")
         self._http = http or httpx.Client(timeout=ENDE_TIMEOUT, follow_redirects=False, trust_env=False)
+        self._hintergrund = ThreadPoolExecutor(max_workers=2, thread_name_prefix="zugang-aktiv")
 
     @staticmethod
     def sid(id_token: str | None) -> str | None:
@@ -115,15 +122,27 @@ class ZugangEnde:
 
     def melden(self, sub: str, id_token: str | None) -> bool:
         """``loeschen`` senden. ``True`` bei 204; nie eine Ausnahme."""
+        return self._senden("loeschen", sub, id_token)
+
+    def aktiv(self, sub: str, id_token: str | None) -> None:
+        """``aktiv`` im Hintergrund senden; die Anfrage der Person wartet nicht darauf."""
+        if self.sid(id_token) is not None and sub:
+            self._hintergrund.submit(self._senden, "aktiv", sub, id_token)
+
+    def warten(self) -> None:
+        """Für Tests: bis alle ``aktiv``-Meldungen gesendet sind."""
+        self._hintergrund.submit(lambda: None).result(timeout=10)
+
+    def _senden(self, pfad: str, sub: str, id_token: str | None) -> bool:
         sid = self.sid(id_token)
         if sid is None or not sub:
             return False
         try:
-            antwort = self._http.post(self._url, json={"sub": sub, "sid": sid})
+            antwort = self._http.post(f"{self._url}/{pfad}", json={"sub": sub, "sid": sid})
         except httpx.HTTPError as exc:
-            logger.warning("zugang_ende failed error={}", type(exc).__name__)
+            logger.warning("zugang_{} failed error={}", pfad, type(exc).__name__)
             return False
         if antwort.status_code != 204:
-            logger.warning("zugang_ende status={}", antwort.status_code)
+            logger.warning("zugang_{} status={}", pfad, antwort.status_code)
             return False
         return True

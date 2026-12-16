@@ -1,9 +1,11 @@
 package hka.zugang;
 
+import java.util.List;
 import org.keycloak.Config;
 import org.keycloak.authentication.Authenticator;
 import org.keycloak.authentication.authenticators.browser.UsernamePasswordFormFactory;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.provider.ProviderConfigProperty;
 
 /**
  * Factory für {@link ZugangForm} ({@code hka-zugang-form}). Einstellungen (alle mit lokalem Standard) über die
@@ -37,6 +39,20 @@ public final class ZugangFormFactory extends UsernamePasswordFormFactory {
     @Override
     public String getDisplayType() {
         return "Benutzername und Passwort, mit Zugang (HKA)";
+    }
+
+    @Override
+    public boolean isConfigurable() {
+        return true;
+    }
+
+    @Override
+    public List<ProviderConfigProperty> getConfigProperties() {
+        ProviderConfigProperty modus = new ProviderConfigProperty(ZugangForm.MODUS, "Modus",
+                "haekchen: nur mit Häkchen (Betrieb nur mit Einwilligung). automatisch: jede Anmeldung, "
+                        + "nur für die lokale Demo.", ProviderConfigProperty.LIST_TYPE, ZugangForm.MODUS_HAEKCHEN);
+        modus.setOptions(List.of(ZugangForm.MODUS_HAEKCHEN, ZugangForm.MODUS_AUTOMATISCH));
+        return List.of(modus);
     }
 
     @Override

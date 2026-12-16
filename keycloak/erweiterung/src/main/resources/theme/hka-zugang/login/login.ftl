@@ -45,6 +45,10 @@
                 </#if>
                 <input type="hidden" id="id-hidden-input" name="credentialId" <#if auth.selectedCredential?has_content>value="${auth.selectedCredential}"</#if>/>
                 <button class="btn btn--primary" name="login" id="kc-login" type="submit">${msg("doLogIn")}</button>
+                <#-- Zugang, Modus automatisch (nur lokale Demo): kein Häkchen, nur dieser Hinweis. -->
+                <#if zugangAutomatisch??>
+                    <p class="field__hint" id="zugang-automatisch">${msg("zugangAutomatisch")}</p>
+                </#if>
             </form>
         </#if>
     <#elseif section = "info">

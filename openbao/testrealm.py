@@ -166,11 +166,45 @@ def zugang_flow(realm_name: str) -> None:
             break
         kcadm("create", f"authentication/executions/{neu['id']}/raise-priority", "-r", realm_name)
     kcadm("update", f"realms/{realm_name}", "-s", f"browserFlow={BROWSER_FLOW}", "-s", "loginTheme=hka-zugang")
+    modus_setzen(realm_name, "automatisch")
+
+
+MODI = ("automatisch", "haekchen")
+
+
+def modus_setzen(realm_name: str, modus: str) -> None:
+    """Modus von hka-zugang-form (Authenticator-Config ``modus``): Test-Realms standardmäßig ``automatisch``.
+
+    ``automatisch`` (nur lokale Demo): jede erfolgreiche Anmeldung liefert ab, Hinweis statt Häkchen. ``haekchen``:
+    nur mit Häkchen. Kein Neustart nötig.
+    """
+    if modus not in MODI:
+        raise SystemExit(f"Modus muss {' oder '.join(MODI)} sein")
+    executions = json.loads(kcadm("get", f"authentication/flows/{BROWSER_FLOW}/executions", "-r", realm_name).stdout)
+    form = next(e for e in executions if e.get("providerId") == "hka-zugang-form")
+    inhalt = {"alias": "hka-zugang-modus", "config": {"modus": modus}}
+    if form.get("authenticationConfig"):
+        kcadm("update", f"authentication/config/{form['authenticationConfig']}", "-r", realm_name, "-f", "-",
+              stdin=json.dumps({**inhalt, "id": form["authenticationConfig"]}))
+    else:
+        kcadm("create", f"authentication/executions/{form['id']}/config", "-r", realm_name, "-f", "-",
+              stdin=json.dumps(inhalt))
+
+
+def modus_lesen(realm_name: str = "zugang-test") -> str:
+    executions = json.loads(kcadm("get", f"authentication/flows/{BROWSER_FLOW}/executions", "-r", realm_name).stdout)
+    form = next(e for e in executions if e.get("providerId") == "hka-zugang-form")
+    if not form.get("authenticationConfig"):
+        return "haekchen"
+    config = json.loads(kcadm("get", f"authentication/config/{form['authenticationConfig']}", "-r", realm_name).stdout)
+    return config.get("config", {}).get("modus", "haekchen")
 
 
 def realm(name: str, private_pem: str, clients: list[dict], users: list[dict]) -> dict:
     return {
         "realm": name, "enabled": True, "accessTokenLifespan": 60, "sslRequired": "none",
+        # Sitzung wie im Gateway (Leerlauf 1800 s); Obergrenze = ZUGANG_ABLAUF_SEKUNDEN des Zugangsdienstes
+        "ssoSessionIdleTimeout": 1800, "ssoSessionMaxLifespan": 36000,
         "internationalizationEnabled": True, "supportedLocales": ["de", "en"], "defaultLocale": "de",  # wie hka
         "registrationAllowed": False, "clients": clients,
         "users": [{"id": u["id"], "username": u["username"], "enabled": True, "emailVerified": True,
@@ -245,6 +279,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["modus"] and len(sys.argv) == 3:   # Modus umschalten (automatisch | haekchen)
+        try:
+            modus_setzen("zugang-test", sys.argv[2])
+        finally:
+            subprocess.run(["docker", "exec", KEYCLOAK, "rm", "-f", KCADM_CONFIG], capture_output=True, check=False)
+        print(f"Modus in zugang-test: {sys.argv[2]}")
+        sys.exit(0)
     if sys.argv[1:] == ["gateway"]:   # nur Scope und Gateway-Client im bestehenden Realm (Personen bleiben)
         try:
             gateway_einrichten()
