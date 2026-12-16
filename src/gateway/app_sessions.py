@@ -58,17 +58,22 @@ class AppSessionStore:
         self._redis = redis
         self._app_seconds = app_seconds
 
-    def issue_code(self, sid: str, slug: str, host: str, next_path: str, state: str) -> str:
-        """Einmal-Code für die Sitzung ``sid`` auf dem App-Host ``host`` ausstellen."""
+    def issue_code(self, sid: str, slug: str, host: str, next_path: str, state: str,
+                   language: str | None = None) -> str:
+        """Einmal-Code für die Sitzung ``sid`` auf dem App-Host ``host`` ausstellen.
+
+        :param language: Sprache der Person auf dem Portal-Host (``de``/``en``); der App-Host übernimmt sie beim
+            Einlösen, weil er das Sprach-Cookie des Portal-Hosts nicht sieht
+        """
         code = new_id()
-        record = {"sid": sid, "slug": slug, "host": host, "next": next_path, "state": state}
+        record = {"sid": sid, "slug": slug, "host": host, "next": next_path, "state": state, "language": language}
         self._redis.set(f"{PREFIX}appcode:{code}", json.dumps(record), ex=CODE_SECONDS)
         return code
 
-    def redeem(self, code: str, slug: str, host: str, state: str | None) -> tuple[str, str] | None:
+    def redeem(self, code: str, slug: str, host: str, state: str | None) -> tuple[str, str, str | None] | None:
         """Code einlösen: gilt nur einmal (auch wenn er nicht passt) und nur für denselben Slug, Host und ``state``.
 
-        :return: Sitzungs-ID und Rücksprungpfad, sonst ``None``
+        :return: Sitzungs-ID, Rücksprungpfad und Sprache (``None``, wenn keine mitkam), sonst ``None``
         """
         raw = self._redis.getdel(f"{PREFIX}appcode:{code}")
         if raw is None:
@@ -77,7 +82,7 @@ class AppSessionStore:
         if (record.get("slug") != slug or record.get("host") != host or not state
                 or not hmac.compare_digest(str(record.get("state", "")), state)):
             return None
-        return record["sid"], record["next"]
+        return record["sid"], record["next"], record.get("language")
 
     def create(self, sid: str, slug: str, host: str) -> str:
         """Neue App-ID für die Sitzung ``sid`` auf diesem App-Host."""

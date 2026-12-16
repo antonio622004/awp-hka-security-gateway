@@ -335,6 +335,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                 raise HTTPException(400, "Invalid or expired app login")
             response = RedirectResponse(found[1], status_code=302)
             set_cookie(response, settings.app_cookie, app_sessions.create(session.sid, slug, host))
+            if found[2] in LANGUAGES:  # Sprache vom Portal-Host übernehmen (eigenes Cookie je Host)
+                set_cookie(response, settings.lang_cookie, found[2], max_age=COOKIE_MAX_AGE)
             response.delete_cookie(settings.app_state_cookie, path="/", secure=settings.cookie_secure,
                                    httponly=True, samesite="lax")
             return response
@@ -351,7 +353,10 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                 # Nach der Anmeldung vorerst auf den alten Pfad der App; der leitet bei Bedarf wieder hierher.
                 return RedirectResponse(login_url(f"/apps/{app}{target}"), status_code=302)
             host = app_host(app)
-            code = app_sessions.issue_code(session.sid, app, host, target, state)
+            # Nur eine ausdrückliche Wahl (Cookie) mitgeben; ohne sie gilt auf beiden Hosts dasselbe Accept-Language
+            chosen = request.cookies.get(settings.lang_cookie)
+            code = app_sessions.issue_code(session.sid, app, host, target, state,
+                                           chosen if chosen in LANGUAGES else None)
             scheme = urlsplit(settings.public_url).scheme
             return RedirectResponse(f"{scheme}://{host}{REDEEM_PATH}?code={code}", status_code=302)
 
