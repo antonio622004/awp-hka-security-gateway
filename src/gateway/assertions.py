@@ -26,7 +26,7 @@ class Assertions:
     are produced by the extracted AssertionService, not a second claim builder.
     """
     def __init__(self, path, issuer, portal_audience, ttl=60, clock=time.time, *,
-                 role_vocabulary=(), next_key=None, previous_key=None):
+                 role_vocabulary=(), next_key=None, previous_key=None, zug_huelle=None):
         cfg = AssertionConfig(issuer, ttl, path, next_key, previous_key)
         self.keys = SigningKeys.load(cfg, dev=False)
         if self.keys.current.private.key_size < 2048:
@@ -34,7 +34,7 @@ class Assertions:
         self.key = self.keys.current.private
         self.kid = self.keys.current.kid
         self.issuer, self.portal_audience, self.ttl, self.clock = issuer, portal_audience, ttl, clock
-        self.apps = AssertionService(self.keys, cfg, role_vocabulary)
+        self.apps = AssertionService(self.keys, cfg, role_vocabulary, zug_huelle)
 
     def jwks(self):
         return self.keys.jwks()

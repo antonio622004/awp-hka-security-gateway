@@ -67,19 +67,21 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
     role_mapper = role_mapper if role_mapper is not None else (
         load_role_mapper(settings.roles_file, settings.grants_file) if settings.roles_file else RoleMapper(())
     )
+    zug_bauer = ZugBauer.aus_datei(settings.zug_pubkey, issuer=settings.oidc.issuer) if settings.zug_pubkey else None
     # Rollen höchstens GW_ROLES_REFRESH_SECONDS alt, ohne neue Anmeldung (HKA-132)
     sessions = RefreshingSessionStore(
         RedisSessionStore(redis, idle_seconds=settings.idle_seconds, absolute_seconds=settings.session_seconds,
                           touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
         oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
-        zug=ZugBauer.aus_datei(settings.zug_pubkey, issuer=settings.oidc.issuer) if settings.zug_pubkey else None,
+        zug=zug_bauer,
         zugang_ende=ZugangEnde(settings.zugang_tresor_url) if settings.zugang_tresor_url else None,
     )
     login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
     assertions = Assertions(settings.signing_key, issuer, settings.portal_audience,
                             settings.assertion_seconds, clock, role_vocabulary=settings.role_vocabulary,
-                            next_key=settings.signing_key_next, previous_key=settings.signing_key_previous)
+                            next_key=settings.signing_key_next, previous_key=settings.signing_key_previous,
+                            zug_huelle=zug_bauer.huelle if zug_bauer else None)
 
     registry = registry_client
     if registry is None and settings.registry_url:

@@ -40,9 +40,15 @@ def _b64d(text):
 def oeffnen(zug, key):
     """Wie zugang/ausweis.py im Adapter: compact JWE RSA-OAEP-256 + A256GCM."""
     kopf, cek, iv, text, tag = zug.split(".")
-    assert json.loads(_b64d(kopf)) == {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "JWT"}
+    assert {k: v for k, v in json.loads(_b64d(kopf)).items() if k != "cty"} == {"alg": "RSA-OAEP-256", "enc": "A256GCM"}
     schluessel = key.decrypt(_b64d(cek), _OAEP)
     return AESGCM(schluessel).decrypt(_b64d(iv), _b64d(text) + _b64d(tag), kopf.encode()).decode()
+
+
+def huelle_oeffnen(zug, key=ZUGANG_KEY):
+    """Hülle (Fix A) öffnen: Inhalt ``{"zug", "app", "jti", "iat", "exp"}``."""
+    assert json.loads(_b64d(zug.split(".")[0]))["cty"] == "zug+json"
+    return json.loads(oeffnen(zug, key))
 
 
 def access_token(sub="subject-1", *, aud=("zugang",), iss=ISSUER, laufzeit=60):
@@ -105,7 +111,8 @@ def test_app_mit_zugang_recht_bekommt_zug_nur_der_zugangsdienst_kann_ihn_oeffnen
     assert client.get("/apps/post/").status_code == 200
     assertion = forwarded["post"][-1]
     zug = claims_of(httpx.Request("GET", "/", headers={"x-portal-assertion": assertion}))["zug"]
-    assert oeffnen(zug, ZUGANG_KEY) == idp.access_tokens[-1]          # nur der Zugangsdienst
+    huelle = huelle_oeffnen(zug)                                       # nur der Zugangsdienst
+    assert huelle["app"] == "post" and oeffnen(huelle["zug"], ZUGANG_KEY) == idp.access_tokens[-1]
     with pytest.raises(ValueError):
         oeffnen(zug, FREMD_KEY)                                        # jeder andere Schlüssel scheitert
     assert idp.access_tokens[-1] not in assertion                      # die App sieht das Token nie im Klartext
@@ -131,7 +138,8 @@ def test_redis_hat_nur_den_verschluesselten_zug_refresh_erneuert_ihn(stack):
     assert client.get("/apps/post/").status_code == 200 and idp.refreshes == 1
     zweiter = redis.hget(session_key(client, cfg), "zug")
     assert zweiter != erster and oeffnen(zweiter, ZUGANG_KEY) == idp.access_tokens[-1]
-    assert jwt.decode(forwarded["post"][-1], options={"verify_signature": False})["zug"] == zweiter
+    assert huelle_oeffnen(jwt.decode(forwarded["post"][-1], options={"verify_signature": False})["zug"])["zug"] \
+        == zweiter
     assert idp.access_tokens[-1] not in repr(client.app.state.sessions.get(client.cookies[cfg.cookie_name]))
 
 
@@ -151,11 +159,11 @@ def test_portal_und_konto_verknuepfen_bekommen_nie_einen_zug(tmp_path):
     key.write_bytes(rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     cfg = AssertionConfig("http://gw/", 60, key)
-    service = AssertionService(SigningKeys.load(cfg, dev=False), cfg, ())
+    service = AssertionService(SigningKeys.load(cfg, dev=False), cfg, (), lambda zug, slug: f"{slug}:{zug}")
     session = Session("sid", "subject-1", "Test", frozenset(), "csrf", zug="geheimer.zug.x.y.z")
     app = type("App", (), {"slug": "post", "adapters": ("zugang:exchange",)})()
     claims = jwt.decode(service.mint(session, app), options={"verify_signature": False})
-    assert claims["zug"] == "geheimer.zug.x.y.z"
+    assert claims["zug"] == "post:geheimer.zug.x.y.z"
     for token in (service.mint_link(session, "bwsync:link"),
                   service.mint(session, type("App", (), {"slug": "noten", "adapters": ()})())):
         assert "zug" not in jwt.decode(token, options={"verify_signature": False})
@@ -181,3 +189,36 @@ def test_zug_braucht_starken_schluessel_und_recht_zugang():
     assert not braucht_zug(("bwsync:read",)) and not braucht_zug(())
     zug = ZugBauer(ZUGANG_KEY.public_key(), issuer=ISSUER + "/").bauen(access_token(), sub="subject-1")
     assert zug and zug.count(".") == 4 and "subject-1" not in zug
+
+
+# ── Fix A: neue Hülle je Assertion ──────────────────────────────────────────
+
+def test_zwei_seitenaufrufe_direkt_nacheinander_je_eine_eigene_huelle(stack):
+    client, cfg, redis, idp, now, forwarded = stack
+    login(client, idp)
+    assert client.get("/apps/post/").status_code == 200 and client.get("/apps/post/").status_code == 200
+    erste, zweite = (huelle_oeffnen(jwt.decode(a, options={"verify_signature": False})["zug"])
+                     for a in forwarded["post"][-2:])
+    assert erste["jti"] != zweite["jti"] and erste["zug"] == zweite["zug"] == redis.hget(session_key(client, cfg), "zug")
+    assert erste["app"] == zweite["app"] == "post" and erste["exp"] - erste["iat"] == 10
+    assert len(erste["jti"]) >= 16
+
+
+def test_huelle_ist_an_die_app_gebunden_und_nur_fuer_den_dienst():
+    bauer = ZugBauer(ZUGANG_KEY.public_key(), issuer=ISSUER)
+    huelle = bauer.huelle("innen.zug.x.y.z", "noten", jetzt=1000)
+    assert huelle_oeffnen(huelle) == {"zug": "innen.zug.x.y.z", "app": "noten", "jti": huelle_oeffnen(huelle)["jti"],
+                                      "iat": 1000, "exp": 1010}
+    with pytest.raises(ValueError):
+        oeffnen(huelle, FREMD_KEY)
+
+
+def test_ohne_zug_schluessel_kein_zug_in_der_assertion(tmp_path):
+    key = tmp_path / "k.pem"
+    key.write_bytes(rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    cfg = AssertionConfig("http://gw/", 60, key)
+    service = AssertionService(SigningKeys.load(cfg, dev=False), cfg, ())
+    session = Session("sid", "subject-1", "Test", frozenset(), "csrf", zug="geheimer.zug.x.y.z")
+    app = type("App", (), {"slug": "post", "adapters": ("zugang:exchange",)})()
+    assert "zug" not in jwt.decode(service.mint(session, app), options={"verify_signature": False})

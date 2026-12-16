@@ -254,14 +254,15 @@ def adapter_starten(ordner: Path, jwks_port: int, issuer: str) -> str:
                                                                 text=True).stderr[-300:])
 
 
-def lockvogel(sub_b: str, zug_a: str) -> int:
-    """Ein (gedachter) kaputter Adapter schickt den zug von A mit der sub von B direkt an den Zugangsdienst."""
+def direkt(sub: str, zug: str, app: str = "post") -> int:
+    """Ein (gedachter) kaputter Adapter schickt einen zug direkt an den Zugangsdienst (sub und app frei gewählt)."""
     skript = ("import json,sys,urllib.request,urllib.error\nd=json.load(sys.stdin)\n"
               "r=urllib.request.Request('http://zugang:8080/daten',json.dumps(d).encode(),"
               "{'Content-Type':'application/json'})\ntry:\n print(urllib.request.urlopen(r,timeout=10).status)\n"
               "except urllib.error.HTTPError as e:\n print(e.code)")
     lauf = subprocess.run(["docker", "exec", "-i", ADAPTER, "python3", "-c", skript], capture_output=True, text=True,
-                          input=json.dumps({"sub": sub_b, "zug": zug_a, "arten": ["mails"]}), check=False)
+                          input=json.dumps({"sub": sub, "zug": zug, "arten": ["mails"], "app": app}),
+                          check=False)
     return int(lauf.stdout.strip() or 0)
 
 
@@ -306,20 +307,27 @@ def durchlauf() -> int:
                   isinstance(ergebnis, dict) and len(ergebnis["daten"].get("mails", [])) > 0
                   and "kalender" in ergebnis["daten"] and ergebnis["fehler"] == {}, typ(ergebnis))
 
-            zweite = assertion(gateway, browser_a, "post")       # neue Assertion, aber derselbe zug (keine Auffrischung)
-            check("neue Assertion trägt denselben zug (vor der Auffrischung)",
-                  jwt.decode(zweite, options={"verify_signature": False})["zug"] == claims["zug"])
+            # Fix A: jede Assertion trägt eine neue Hülle (eigene jti, 10 s, an die App gebunden)
+            zweite = assertion(gateway, browser_a, "post")       # zweiter Seitenaufruf direkt danach
+            zug_zwei = jwt.decode(zweite, options={"verify_signature": False})["zug"]
+            check("zweite Assertion: neue Hülle", zug_zwei != claims["zug"])
             ergebnis = holen(url, zweite, ["mails"])
-            check("derselbe zug zweimal → 401 zugang-token-used",
-                  isinstance(ergebnis, AdapterError) and (ergebnis.status, ergebnis.type) == (401, errors.TOKEN_USED),
-                  typ(ergebnis))
+            check("zwei Seitenaufrufe direkt nacheinander → beide ok", isinstance(ergebnis, dict), typ(ergebnis))
+            sub_a = claims["sub"]
+            check("derselbe zug zweimal → 401", direkt(sub_a, zug_zwei) == 401)
             check("dieselbe Assertion zweimal → 401 (Adapter)", typ(holen(url, erste, ["mails"])).startswith("401"))
+            fremd = jwt.decode(assertion(gateway, browser_a, "post"), options={"verify_signature": False})["zug"]
+            check("zug von App post bei App noten → 403", direkt(sub_a, fremd, app="noten") == 403)
+            alt = assertion(gateway, browser_a, "post")
+            time.sleep(11)
+            ergebnis = holen(url, alt, ["mails"])
+            check("zug nach 10 s → 401 zugang-token-invalid",
+                  isinstance(ergebnis, AdapterError) and (ergebnis.status, ergebnis.type) == (401, errors.TOKEN_INVALID),
+                  typ(ergebnis))
 
-            gateway.offset += 31                                   # Rollen-Auffrischung bei Keycloak → neuer zug
+            gateway.offset += 31                                   # Rollen-Auffrischung bei Keycloak → neues Token
             dritte = assertion(gateway, browser_a, "post")
-            neu = jwt.decode(dritte, options={"verify_signature": False})["zug"]
-            check("nach der Auffrischung ein neuer zug", neu != claims["zug"])
-            check("mit neuem zug wieder Daten", isinstance(holen(url, dritte, ["mails", "kalender"]), dict))
+            check("nach der Auffrischung wieder Daten", isinstance(holen(url, dritte, ["mails", "kalender"]), dict))
 
             ohne = assertion(gateway, browser_a, "ohne")
             check("App ohne Recht zugang bekommt keinen zug", "zug" not in jwt.decode(ohne, options={"verify_signature": False}))
@@ -375,7 +383,7 @@ def durchlauf() -> int:
             check("A meldet sich für den Lockvogel neu an", anmelden(browser_a, "zugang-a", a["password"], haekchen_an=True))
             zug_a = jwt.decode(assertion(gateway, browser_a, "post"), options={"verify_signature": False})["zug"]
             sub_b = jwt.decode(assertion(gateway, browser_b, "post"), options={"verify_signature": False})["sub"]
-            check("Lockvogel: zug von A mit sub von B → 403", lockvogel(sub_b, zug_a) == 403)
+            check("Lockvogel: zug von A mit sub von B → 403", direkt(sub_b, zug_a) == 403)
             gateway.offset += 31
             ergebnis = holen(url, assertion(gateway, browser_a, "post"), ["mails"])
             check("danach ist A gesperrt → 423 zugang-locked", typ(ergebnis) == f"423 {errors.LOCKED}", typ(ergebnis))

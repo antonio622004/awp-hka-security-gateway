@@ -45,6 +45,7 @@ testrealm = load("testrealm")
 haekchen = load("pruefen_haekchen")
 
 DIENST = "zugang"
+APP = "post"                       # Slug der App, an die das Gateway die Hülle bindet
 FACH = "zugang-fach-sim"
 IMAGE = "dhi.io/python:3.14"
 ZUG_OEFFENTLICH = Path(os.environ.get("HKA_ZUGANG_SECRETS", Path.home() / ".config/hka-zugang")) / "zug-oeffentlich.pem"
@@ -83,14 +84,31 @@ def b64e(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def zug(token: str) -> str:
-    """JWE wie der Zugangsdienst es erwartet (RSA-OAEP-256 + A256GCM); später macht das das Gateway."""
+def _jwe(klartext: bytes, kopf_daten: dict) -> str:
     oeffentlich = serialization.load_pem_public_key(ZUG_OEFFENTLICH.read_bytes())
-    kopf = b64e(json.dumps({"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "JWT"}, separators=(",", ":")).encode())
+    kopf = b64e(json.dumps(kopf_daten, separators=(",", ":")).encode())
     cek, iv = os.urandom(32), os.urandom(12)
     oaep = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
-    sealed = AESGCM(cek).encrypt(iv, token.encode(), kopf.encode())
+    sealed = AESGCM(cek).encrypt(iv, klartext, kopf.encode())
     return ".".join((kopf, b64e(oeffentlich.encrypt(cek, oaep)), b64e(iv), b64e(sealed[:-16]), b64e(sealed[-16:])))
+
+
+def innen(token: str) -> str:
+    """Gespeicherter zug wie im Gateway: JWE (RSA-OAEP-256 + A256GCM) um das Access-Token."""
+    return _jwe(token.encode(), {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "JWT"})
+
+
+def huelle(innen_: str, app: str = APP, *, jetzt: float | None = None) -> str:
+    """Hülle wie das Gateway sie je Assertion baut (Fix A): eigene jti, 10 s, an die App gebunden."""
+    iat = int(time.time() if jetzt is None else jetzt)
+    inhalt = {"zug": innen_, "app": app, "jti": b64e(os.urandom(18)), "iat": iat, "exp": iat + 10}
+    return _jwe(json.dumps(inhalt, separators=(",", ":")).encode(),
+                {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "zug+json"})
+
+
+def zug(token: str, app: str = APP) -> str:
+    """Was die App in der Assertion bekommt: neue Hülle um den zug aus ``token``."""
+    return huelle(innen(token), app)
 
 
 def anmelden(user: str, password: str) -> dict:
@@ -139,8 +157,9 @@ def probe(netz: str, anfragen: list) -> list:
     return json.loads(result.stdout) if result.returncode == 0 else [["Probe-Fehler", None]] * len(anfragen)
 
 
-def daten(sub: str, z: str, arten: list[str]) -> list:
-    return probe("zugang-intern", [[DIENST, 8080, "/daten", json.dumps({"sub": sub, "zug": z, "arten": arten})]])[0]
+def daten(sub: str, z: str, arten: list[str], app: str = APP) -> list:
+    return probe("zugang-intern", [[DIENST, 8080, "/daten",
+                                    json.dumps({"sub": sub, "zug": z, "arten": arten, "app": app})]])[0]
 
 
 def fach(pfad: str, daten_: dict | None = None) -> dict | None:
@@ -218,6 +237,15 @@ def main() -> int:
     check("veränderter zug → 401", status == 401 and body == {"type": "zug-ungueltig"}, f"{status} {body}")
     check("ohne zweite Anmeldung", anmeldungen("exchange", "zugang-a") == 1)
 
+    # 3b. Fix A: zwei Hüllen um dasselbe Token (zwei Seitenaufrufe) → beide ok; Hülle einer anderen App → 403
+    gespeichert = innen(erneuern(sa)["access"])
+    eins, zwei = daten(a["id"], huelle(gespeichert), ["mails"]), daten(a["id"], huelle(gespeichert), ["mails"])
+    check("zwei Seitenaufrufe direkt nacheinander → beide 200", eins[0] == 200 and zwei[0] == 200, f"{eins[0]} {zwei[0]}")
+    status, body = daten(a["id"], huelle(gespeichert, "post"), ["mails"], app="noten")
+    check("zug von App post bei App noten → 403", status == 403 and body == {"type": "zug-app-fremd"}, f"{status} {body}")
+    status, body = daten(a["id"], huelle(gespeichert, jetzt=time.time() - 11), ["mails"])
+    check("Hülle älter als 10 s → 401", status == 401 and body == {"type": "zug-ungueltig"}, f"{status} {body}")
+
     # 4. Lockvogel: A's zug fragt B an → 403; B selbst geht
     sa = erneuern(sa)
     status, body = daten(b["id"], zug(sa["access"]), ["mails"])
@@ -277,11 +305,11 @@ def main() -> int:
     check("nach Neustart Speicher leer (404 nicht verbunden)", status == 404 and body == {"type":
           "zugang-nicht-verbunden"}, f"{status} {body}")
 
-    # 8. Abgelaufener zug → 401 (Access-Token 60 s + 5 s Spielraum)
+    # 8. Abgelaufener zug → 401 (Hülle 10 s, kein Spielraum; das Token darin prüfen die Tests im Adapter)
     alt = zug(erneuern(s3)["access"])
-    time.sleep(67)
+    time.sleep(11)
     status, body = daten(a["id"], alt, ["mails"])
-    check("abgelaufener zug → 401", status == 401 and body == {"type": "zug-ungueltig"}, f"{status} {body}")
+    check("zug nach 10 s → 401", status == 401 and body == {"type": "zug-ungueltig"}, f"{status} {body}")
 
     # 9. Logs: kein Test-Passwort, kein Token, kein Chiffretext; Alarme stehen drin
     logs = {name: subprocess.run(["docker", "logs", "--since", seit, c], capture_output=True, text=True).stdout

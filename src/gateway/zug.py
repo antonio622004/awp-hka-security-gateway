@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
@@ -27,6 +28,9 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 HEADER: Final = {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "JWT"}
+# Fix A: je Assertion eine neue Hülle um den gespeicherten zug, eigene jti, an die App gebunden, 10 s gültig
+HUELLE_HEADER: Final = {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "zug+json"}
+HUELLE_SEKUNDEN: Final = 10
 AUDIENCE: Final = "zugang"
 MAX_LAUFZEIT_SECONDS: Final = 60
 # Rechte im Manifest (``adapters``), die einen zug brauchen
@@ -57,6 +61,23 @@ class ZugBauer:
         """Öffentlichen Schlüssel des Zugangsdienstes (PEM) lesen."""
         return cls(serialization.load_pem_public_key(pfad.read_bytes()), issuer=issuer)
 
+    def _jwe(self, klartext: bytes, kopf_daten: dict) -> str:
+        kopf = _b64e(json.dumps(kopf_daten, separators=(",", ":")).encode())
+        cek, iv = os.urandom(32), os.urandom(12)
+        sealed = AESGCM(cek).encrypt(iv, klartext, kopf.encode("ascii"))
+        return ".".join((kopf, _b64e(self._key.encrypt(cek, _OAEP)), _b64e(iv), _b64e(sealed[:-16]),
+                         _b64e(sealed[-16:])))
+
+    def huelle(self, zug: str, app: str, *, jetzt: float | None = None) -> str:
+        """Neue Hülle für eine Assertion: ``{"zug", "app", "jti", "iat", "exp"}``, nur für den Zugangsdienst lesbar.
+
+        Jede Assertion bekommt eine eigene Hülle (Zufalls-``jti``), darum gehen zwei Seitenaufrufe direkt
+        nacheinander beide; der Dienst nimmt jede Hülle nur einmal und nur von der App ``app``.
+        """
+        iat = int(time.time() if jetzt is None else jetzt)
+        inhalt = {"zug": zug, "app": app, "jti": _b64e(os.urandom(18)), "iat": iat, "exp": iat + HUELLE_SEKUNDEN}
+        return self._jwe(json.dumps(inhalt, separators=(",", ":")).encode("ascii"), HUELLE_HEADER)
+
     def bauen(self, access_token: str | None, *, sub: str) -> str | None:
         """``zug`` aus dem Access-Token oder ``None``, wenn es fehlt oder nicht für den Zugangsdienst ist.
 
@@ -77,11 +98,7 @@ class ZugBauer:
         if (AUDIENCE not in auds or claims.get("sub") != sub or str(claims.get("iss", "")).rstrip("/") != self._issuer
                 or not isinstance(iat, int) or not isinstance(exp, int) or not 0 < exp - iat <= MAX_LAUFZEIT_SECONDS):
             return None
-        kopf = _b64e(json.dumps(HEADER, separators=(",", ":")).encode())
-        cek, iv = os.urandom(32), os.urandom(12)
-        sealed = AESGCM(cek).encrypt(iv, access_token.encode("ascii"), kopf.encode("ascii"))
-        return ".".join((kopf, _b64e(self._key.encrypt(cek, _OAEP)), _b64e(iv), _b64e(sealed[:-16]),
-                         _b64e(sealed[-16:])))
+        return self._jwe(access_token.encode("ascii"), HEADER)
 
 
 _SID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
