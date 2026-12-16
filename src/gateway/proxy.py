@@ -63,22 +63,25 @@ class AppProxy:
         await self.client.aclose()
 
     async def forward(
-        self, request: Request, slug: str, assertion: str, *, navigation_token: str | None = None,
-        language: str | None = None,
+        self, request: Request, slug: str, assertion: str | None, *, navigation_token: str | None = None,
+        language: str | None = None, path: str | None = None,
     ) -> Response:
         """Anfrage unverändert im Pfad an die App weitergeben und die Antwort durchreichen.
 
         :param request: Anfrage der Person
         :param slug: Slug der App
-        :param assertion: Token, ersetzt jede mitgeschickte Kopfzeile ``X-Portal-Assertion``
+        :param assertion: Token, ersetzt jede mitgeschickte Kopfzeile ``X-Portal-Assertion``; ``None``: ohne Token
+            (nur das Design-Kit des Portals auf App-Hosts, P16)
         :param language: ``de`` oder ``en``; ersetzt ``Accept-Language`` (die Wahl der Person steht in einem Cookie, das nicht weitergegeben wird)
+        :param path: Pfad bei der App, Standard: Pfad der Anfrage (App-Hosts, P16: ohne ``/apps/<slug>``)
         :return: Antwort der App ohne ``Set-Cookie``
         :rtype: Response
         :raises HTTPException: 413 bei zu großem Body, 504 bei Zeitüberschreitung, 502 bei anderen Fehlern
         :raises UnavailableError: Falls der Container nicht erreichbar ist
         """
         base: Final = self.cfg.upstream_for(slug)
-        target: Final = base + request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        target: Final = (base + (request.url.path if path is None else path)
+                         + (f"?{request.url.query}" if request.url.query else ""))
         body: Final = await self._read_body(request)
         headers = self._request_headers(request, assertion, language)
         if navigation_token is not None:
@@ -132,7 +135,8 @@ class AppProxy:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _request_headers(self, request: Request, assertion: str, language: str | None = None) -> list[tuple[str, str]]:
+    def _request_headers(self, request: Request, assertion: str | None,
+                         language: str | None = None) -> list[tuple[str, str]]:
         """Kopfzeilen für die App: ohne Cookie und fremdes Token, mit echtem Token.
 
         :param request: Anfrage der Person
@@ -145,8 +149,9 @@ class AppProxy:
         if language is not None:
             headers = [(k, v) for k, v in headers if k.lower() != "accept-language"]
             headers.append(("Accept-Language", language))
+        if assertion is not None:
+            headers.append(("X-Portal-Assertion", assertion))
         headers += [
-            ("X-Portal-Assertion", assertion),
             ("X-Request-Id", request.state.request_id),
             ("X-Forwarded-For", request.client.host if request.client else ""),
             ("X-Forwarded-Proto", request.url.scheme),
@@ -221,3 +226,44 @@ def is_same_origin(request: Request) -> bool:
     if origin is None:
         return True
     return urlsplit(origin).netloc == request.headers.get("host", "")
+
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def origin_of(url: str) -> str | None:
+    """Herkunft ``scheme://host[:port]`` einer Adresse, klein geschrieben, ohne Standard-Port; sonst ``None``."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in DEFAULT_PORTS or not parts.hostname or parts.username is not None:
+        return None
+    port_part = f":{port}" if port is not None and port != DEFAULT_PORTS[parts.scheme] else ""
+    return f"{parts.scheme}://{parts.hostname.lower()}{port_part}"
+
+
+def is_from_origin(request: Request, expected: str) -> bool:
+    """P16: Herkunftsprüfung je App-Host für Anfragen mit Seiteneffekt.
+
+    Erlaubt nur, wenn ``Origin`` (oder, wenn er fehlt, ``Referer``) genau ``expected`` ist. Ohne beide gilt die Anfrage
+    nicht als zulässig: Browser schicken bei POST, PUT, PATCH und DELETE immer ``Origin``. Andere App-Hosts derselben
+    App-Domain sind für ``SameSite=Lax`` dieselbe Site; deshalb reicht ``Sec-Fetch-Site`` hier nicht, es darf aber,
+    wenn vorhanden, nur ``same-origin`` sein.
+
+    :param request: Anfrage an einen App-Host
+    :param expected: Herkunft des App-Hosts, z. B. ``https://kurse.apps.example.org``
+    :return: ``True``, wenn die Anfrage von genau diesem App-Host stammt
+    :rtype: bool
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site != "same-origin":
+        return False
+    sent = request.headers.get("origin")
+    if sent is None:
+        sent = request.headers.get("referer")
+    if not sent:
+        return False
+    wanted = origin_of(expected)
+    return wanted is not None and origin_of(sent) == wanted

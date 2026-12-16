@@ -5,7 +5,8 @@ Beim Lesen einer Session prüft das Gateway, wann die Rollen zuletzt beim IdP ge
 Rollen mit demselben ``RoleMapper`` wie beim Login. Jede Assertion trägt deshalb Rollen, die höchstens
 ``MAX_ROLE_AGE_SECONDS`` alt sind.
 
-* IdP lehnt ab (``invalid_grant``, Person gesperrt, Sitzung beim IdP beendet): Session endet, neue Anmeldung.
+* IdP lehnt ab (``invalid_grant``, Person gesperrt, Sitzung beim IdP beendet): Session endet, neue Anmeldung. Wie beim
+  Abmelden enden dabei auch alle App-IDs der Session (P16, Rückruf ``on_end``).
 * IdP nicht erreichbar: ``OidcError``, die App antwortet mit 503. Alte Rollen werden nicht weiter benutzt.
 * Parallele Requests: Eine Sperre in Redis sorgt dafür, dass meist nur einer den IdP fragt. Die anderen nehmen die
   gespeicherten Rollen, solange diese jünger als ``MAX_ROLE_AGE_SECONDS`` sind, sonst fragen sie selbst. Das ist
@@ -37,7 +38,7 @@ class RefreshingSessionStore:
 
     def __init__(self, store: RedisSessionStore, oidc: OidcClient, role_mapper: RoleMapper, *,
                  refresh_seconds: int, clock: Callable[[], float] = time.time, zug: ZugBauer | None = None,
-                 zugang_ende: ZugangEnde | None = None) -> None:
+                 zugang_ende: ZugangEnde | None = None, on_end: Callable[[str], None] | None = None) -> None:
         """Konstruktor.
 
         :param store: Session-Store in Redis
@@ -47,6 +48,8 @@ class RefreshingSessionStore:
         :param clock: Uhr, für Tests austauschbar
         :param zug: Baut aus dem Access-Token den ``zug`` für den Zugangsdienst; ``None``: kein ``zug``
         :param zugang_ende: Meldet Aktivität und Sitzungsende an den Zugangsdienst; ``None``: keine Meldung
+        :param on_end: Wird mit der Session-ID aufgerufen, wann immer dieser Store eine Session löscht (P16: alle
+            App-IDs der Session löschen)
         """
         self._store = store
         self._oidc = oidc
@@ -55,6 +58,7 @@ class RefreshingSessionStore:
         self._clock = clock
         self._zug = zug
         self._ende = zugang_ende
+        self._on_end = on_end
 
     def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
                refresh_token: str | None = None, access_token: str | None = None) -> Session:
@@ -63,8 +67,13 @@ class RefreshingSessionStore:
         return self._store.create(sub, name, roles, id_token, refresh_token, zug=zug)
 
     def delete(self, sid: str) -> None:
-        """Wie :meth:`RedisSessionStore.delete`."""
+        """Wie :meth:`RedisSessionStore.delete`, danach ``on_end`` (Abmelden, neue Anmeldung, Ende beim Auffrischen).
+
+        :param sid: Session-ID
+        """
         self._store.delete(sid)
+        if self._on_end is not None:
+            self._on_end(sid)
 
     def ende_melden(self, session: Session) -> None:
         """Sitzungsende an den Zugangsdienst melden (Abmelden, ``invalid_grant``); ohne Einstellung nichts."""
@@ -103,7 +112,7 @@ class RefreshingSessionStore:
         if not session.refresh_token:
             # Session von vor HKA-132: Rollen lassen sich nicht neu lesen, also einmal neu anmelden.
             logger.info("session_ended reason=no refresh token")
-            self._store.delete(session.sid)
+            self.delete(session.sid)
             return None
         locked = self._store.try_lock_refresh(session.sid, LOCK_SECONDS)
         if not locked and age < MAX_ROLE_AGE_SECONDS:
@@ -126,7 +135,7 @@ class RefreshingSessionStore:
             tokens = self._oidc.refresh(session.refresh_token, sub=session.sub)
         except OidcGrantRejected as exc:
             logger.info("session_ended reason={}", exc)
-            self._store.delete(session.sid)
+            self.delete(session.sid)
             self.ende_melden(session)
             return None
         roles = self._mapper.map_roles(session.sub, tokens.claims)
