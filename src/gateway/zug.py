@@ -33,8 +33,9 @@ HUELLE_HEADER: Final = {"alg": "RSA-OAEP-256", "enc": "A256GCM", "cty": "zug+jso
 HUELLE_SEKUNDEN: Final = 10
 AUDIENCE: Final = "zugang"
 MAX_LAUFZEIT_SECONDS: Final = 60
-# Rechte im Manifest (``adapters``), die einen zug brauchen
-SCOPE_PREFIX: Final = "zugang:"
+# Rechte im Manifest (``adapters``), die einen zug brauchen: der eigene Zugangs-Scope sowie Exchange und ILIAS,
+# die der Adapter über den Zugangsdienst anmeldet.
+SCOPE_PREFIXES: Final = ("zugang:", "exchange:", "ilias:")
 _OAEP: Final = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
 
@@ -43,8 +44,9 @@ def _b64e(data: bytes) -> str:
 
 
 def braucht_zug(scopes: tuple[str, ...] | list[str]) -> bool:
-    """Ob eine App mit diesen Rechten einen ``zug`` bekommt (``zugang:exchange``, ``zugang:ilias``)."""
-    return any(scope.startswith(SCOPE_PREFIX) for scope in scopes)
+    """Ob eine App mit diesen Rechten einen ``zug`` bekommt: ``zugang:*`` sowie ``exchange:*`` und ``ilias:*``
+    (Exchange und ILIAS meldet der Adapter je Person über den Zugangsdienst an)."""
+    return any(scope.startswith(SCOPE_PREFIXES) for scope in scopes)
 
 
 class ZugBauer:

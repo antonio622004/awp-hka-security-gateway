@@ -191,6 +191,12 @@ def test_zug_braucht_starken_schluessel_und_recht_zugang():
     assert zug and zug.count(".") == 4 and "subject-1" not in zug
 
 
+def test_zug_auch_fuer_exchange_und_ilias():
+    # Exchange und ILIAS meldet der Adapter je Person über den Zugangsdienst an → eigener zug nötig.
+    assert braucht_zug(("exchange:read",)) and braucht_zug(["bwsync:read", "ilias:read"])
+    assert not braucht_zug(("raumzeit:read", "bwsync:write"))
+
+
 # ── Fix A: neue Hülle je Assertion ──────────────────────────────────────────
 
 def test_zwei_seitenaufrufe_direkt_nacheinander_je_eine_eigene_huelle(stack):
