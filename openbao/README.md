@@ -90,7 +90,7 @@ Alles geht sofort und ist umkehrbar. Schlüssel werden nicht gelöscht (`deletio
 python3 openbao/pruefen.py
 ```
 
-Prüft die Rechte des Keycloak-Tokens (verschlüsseln geht, entschlüsseln, lesen, löschen, exportieren usw. → 403), die
+Prüft die Rechte der Policy `keycloak-encrypt` mit einem Wegwerf-Token (5 min, danach widerrufen; verschlüsseln geht, entschlüsseln, lesen, löschen, exportieren usw. → 403), die
 Erreichbarkeit, Neustart (versiegelt, nach Unseal Daten da) und dass kein Root-Token übrig ist. Das Skript startet
 OpenBao einmal neu und löscht am Ende seinen Testschlüssel.
 
@@ -99,5 +99,13 @@ python3 openbao/pruefen_health.py    # Neustart → versiegelt → unhealthy; Un
 python3 openbao/pruefen_audit.py     # Audit an, nur HMAC, nicht über die API änderbar
 python3 openbao/pruefen_automatisch.py  # Modus automatisch (nur Demo): Hinweis, Abmelden, Leerlauf
 python3 openbao/testrealm.py gateway  # einmal: Scope zugang und Client zugang-gateway im Test-Realm
+python3 openbao/pruefen_weg3.py     # Weg 3: Rolle keycloak, kein langes Token, Anmeldung → JWT-Login → abliefern
 uv run --offline python openbao/pruefen_durchlauf.py  # Anmeldung mit Häkchen bis zu den Mails (Image hka/adapter:zugang-lokal)
 ```
+
+`pruefen_haekchen.py` und `pruefen_netze.py` gehören zur Stub-Zeit (Container `zugang-stub`) und laufen nicht mehr;
+ihre Nachfolger sind `pruefen_haekchen_dienst.py` und `pruefen_netze_dienst.py`.
+
+**zug je Anfrage (Fix A):** Das Gateway speichert das Keycloak-Token nur als inneres JWE und packt es bei **jeder**
+App-Anfrage in eine neue Hülle (JWE, `cty=zug+json`) mit zufälliger `jti`, 10 s Laufzeit und dem Slug der App. Der
+Zugangsdienst nimmt jede Hülle nur einmal und nur für diese App an (`pruefen_zugang.py`, Durchlauf).
