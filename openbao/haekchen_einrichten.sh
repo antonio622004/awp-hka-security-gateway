@@ -49,7 +49,10 @@ python3 openbao/bao_admin.py jwt
 
 ZUGANG_ENV=(ZUGANG_UID="$(id -u)" ZUGANG_GID="$(id -g)" ZUGANG_TRESOR_NETZ="$TRESOR_NETZ"
             ZUGANG_INTERN_NETZ="$INTERN_NETZ" ZUGANG_ZUG_PRIVAT="$ZUG_SECRETS/zug-privat.pem"
-            ZUGANG_KEYCLOAK_PUBKEY="$BAO_SECRETS/jwt-pubkey.pem" ZUGANG_WHEELS="$(cd .. && pwd)/_analyse/wheels")
+            ZUGANG_KEYCLOAK_PUBKEY="$BAO_SECRETS/jwt-pubkey.pem" ZUGANG_WHEELS="$(cd .. && pwd)/_analyse/wheels"
+            # Vorsichtiger Start (2 Anmeldungen je Minute nach dem Start): Die Prüfskripte brauchen gleich viele
+            # Anmeldungen, darum lokal nur 1 s. Mit ZUGANG_VORSICHT_SEKUNDEN=600 wie im Betrieb prüfen.
+            ZUGANG_VORSICHT_SEKUNDEN="${ZUGANG_VORSICHT_SEKUNDEN:-1}")
 dienst_compose() { env "${ZUGANG_ENV[@]}" docker compose -f "$ADAPTER/zugang/compose.yml" --profile sim "$@"; }
 docker rm -f zugang-stub >/dev/null 2>&1 || true
 
