@@ -27,3 +27,14 @@ listener "tcp" {
   disable_unauthed_generate_root_endpoints = false
   disable_unauthed_rekey_endpoints         = true
 }
+
+# Audit (Bauplan §7): jede Anfrage als JSON-Zeile, Werte nur als HMAC (log_raw aus), also kein Klartext, kein
+# Chiffretext, kein Token. Nur hier in der Datei einstellbar: OpenBao lehnt neue Audit-Geräte über die API ab (400),
+# auch mit Root-Token. Volume hka-openbao-audit (compose.yml), nur OpenBao liest und schreibt (0600).
+audit "file" "datei" {
+  options {
+    file_path = "/openbao/logs/audit.log"
+    log_raw   = "false"
+    mode      = "0600"
+  }
+}

@@ -23,6 +23,9 @@ services:
       - type: volume
         source: openbao-data
         target: /openbao/file
+      - type: volume                  # Audit-Log (nur HMAC-Werte, config.hcl); Ordner gehört im Image openbao
+        source: openbao-audit
+        target: /openbao/logs
       - type: bind
         source: ./config.hcl
         target: /openbao/config/config.hcl
@@ -45,3 +48,5 @@ networks:
 volumes:
   openbao-data:
     name: hka-openbao-data
+  openbao-audit:
+    name: hka-openbao-audit

@@ -67,6 +67,13 @@ python3 openbao/pruefen_mapper.py      # bao_key = Hash von sub, nur bei aud=zug
 
 Passwörter der Testpersonen nur in `~/.config/hka-openbao/testpersonen.json` (0600). Der Realm `hka` bleibt unberührt.
 
+## Audit
+
+Jede Anfrage steht als JSON-Zeile in `/openbao/logs/audit.log` (Volume `hka-openbao-audit`, 0600, nur OpenBao). Werte
+(Passwort, Chiffretext, Tokens, Ausweis) stehen nur als `hmac-sha256:…` darin (`log_raw` aus), die Pfade im Klartext
+(z. B. `transit/decrypt/p-…`). Eingestellt in `config.hcl`; über die API lässt OpenBao kein weiteres Audit-Gerät zu.
+Grenze: Das Log wächst; Rotieren (z. B. `logrotate` mit `SIGHUP`) ist für die VM offen.
+
 ## Notfall
 
 | Lage | Befehl | Wirkung | Zurück |
@@ -89,4 +96,5 @@ OpenBao einmal neu und löscht am Ende seinen Testschlüssel.
 
 ```bash
 python3 openbao/pruefen_health.py    # Neustart → versiegelt → unhealthy; Unseal → healthy (gut 30 s)
+python3 openbao/pruefen_audit.py     # Audit an, nur HMAC, nicht über die API änderbar
 ```
