@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Häkchen lokal einrichten: Netze, Keycloak-Token für Keycloak, JAR, Test-Realms, dann das Ziel für „abliefern“.
-# Branch zugang-lokal, nie pushen. Ändert nur den lokalen Keycloak-Container (Netze, eine Datei, JAR) und die
+# Häkchen lokal einrichten: Netze, JAR, Test-Realms, JWT-Rollen in OpenBao, dann das Ziel für „abliefern“.
+# Branch zugang-lokal, nie pushen. Ändert nur den lokalen Keycloak-Container (Netze, JAR) und die
 # Test-Realms; der Realm hka bleibt unberührt.
 #
 # Ziel (ZIEL=…):
@@ -14,8 +14,8 @@
 # - zugang-intern (internal): nur Zugangsdienst (bzw. Stub) <-> Adapter. Keycloak ist dort NICHT (wird entfernt).
 # - zugang-sim (internal): nur Zugangsdienst <-> Simulation der Fachsysteme
 # Schlüssel für zug: ~/.config/hka-zugang/zug-privat.pem (0600) und zug-oeffentlich.pem; entstehen einmal, Inhalt
-# wird nie angezeigt. Token-Datei: /opt/keycloak/data/zugang/bao-token im Keycloak-Container (0400). Läuft das Token
-# ab (12 h): bao_admin.py keycloak-token, dann dieses Skript.
+# wird nie angezeigt. Weg 3: Keycloak meldet sich je Übergabe mit eigenem kurzem JWT bei OpenBao an (Rolle keycloak,
+# bao_admin.py jwt); kein langes Token, keine Datei im Container.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ZIEL="${ZIEL:-dienst}"
@@ -23,8 +23,6 @@ KEYCLOAK="${KEYCLOAK:-hka-local-keycloak-1}"
 ADAPTER="${ADAPTER:-$(cd .. && pwd)/awp-hka-adapter-zugang-lokal}"
 BAO_SECRETS="${HKA_OPENBAO_SECRETS:-$HOME/.config/hka-openbao}"
 ZUG_SECRETS="${HKA_ZUGANG_SECRETS:-$HOME/.config/hka-zugang}"
-TOKEN="$BAO_SECRETS/keycloak-token"
-[ -s "$TOKEN" ] || { echo "Keycloak-Token fehlt: python3 openbao/bao_admin.py init/keycloak-token" >&2; exit 1; }
 case "$ZIEL" in dienst|stub) ;; *) echo "ZIEL muss dienst oder stub sein" >&2; exit 1 ;; esac
 [ "$(id -u)" != 0 ] || { echo "nicht als root ausführen" >&2; exit 1; }
 
@@ -42,9 +40,8 @@ TRESOR_NETZ="$(ipv4_netz hka-tresor)"; INTERN_NETZ="$(ipv4_netz zugang-intern)"
 # NUR_DIENST=1: nur den Zugangsdienst neu erzeugen (z. B. mit kurzem ZUGANG_LEERLAUF_SEKUNDEN für eine Prüfung);
 # Keycloak, Realm und OpenBao bleiben, wie sie sind.
 if [ "${NUR_DIENST:-0}" != 1 ]; then
-  docker exec "$KEYCLOAK" sh -c 'mkdir -p /opt/keycloak/data/zugang && chmod 700 /opt/keycloak/data/zugang'
-  docker cp -a "$TOKEN" "$KEYCLOAK:/opt/keycloak/data/zugang/bao-token"   # -a: Besitzer 1000 = keycloak, 0600
-  docker exec "$KEYCLOAK" chmod 400 /opt/keycloak/data/zugang/bao-token
+  # Weg 3: kein Token mehr im Container (Keycloak meldet sich per eigenem JWT an); alte Datei entfernen
+  docker exec "$KEYCLOAK" rm -rf /opt/keycloak/data/zugang
   keycloak/erweiterung/bauen.sh >/dev/null
   keycloak/erweiterung/einspielen.sh "$KEYCLOAK"
   python3 openbao/testrealm.py          # erzeugt auch den Realm-Schlüssel neu (jwt-pubkey.pem)

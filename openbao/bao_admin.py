@@ -27,9 +27,9 @@ ADMIN_PORT = 8210  # Listener nur auf 127.0.0.1 im Container (config.hcl), für 
 HERE = Path(__file__).resolve().parent
 SECRETS = Path(os.environ.get("HKA_OPENBAO_SECRETS") or Path.home() / ".config" / "hka-openbao")
 UNSEAL_KEY = SECRETS / "unseal-key"
+# Früher (bis Weg 3): langes Keycloak-Token als Datei. Wird bei "einrichten"/"jwt" widerrufen und gelöscht.
 KEYCLOAK_TOKEN = SECRETS / "keycloak-token"
 KEYCLOAK_ACCESSOR = SECRETS / "keycloak-token.accessor"
-KEYCLOAK_TTL = "12h"  # kurz; neu mit "keycloak-token"
 KEYCLOAK_POLICY = "keycloak-encrypt"
 SEAL_POLICY = "notfall-versiegeln"
 JWT_PUBKEY = SECRETS / "jwt-pubkey.pem"  # öffentlicher Schlüssel des Keycloak-Realms (kein Secret)
@@ -46,6 +46,26 @@ JWT_ROLE = {
     "clock_skew_leeway": 5,
     "token_policies": [DECRYPT_POLICY],
     "token_no_default_policy": True,         # ohne default: kein renew-self, kein lookup-self
+    "token_type": "service",
+    "token_ttl": 60,
+    "token_max_ttl": 60,
+    "token_explicit_max_ttl": 60,
+    "token_num_uses": 1,
+}
+
+
+# Weg 3: Keycloak meldet sich je Übergabe mit eigenem kurzem JWT an (keycloak/erweiterung, BaoAusweis.java).
+# Feste aud und sub, die kein Token einer Person hat; das Token darf einmal transit/encrypt/p-* (keycloak-encrypt).
+KEYCLOAK_ROLE = {
+    "role_type": "jwt",
+    "user_claim": "sub",
+    "bound_subject": "hka-zugang-keycloak",
+    "bound_audiences": ["openbao-keycloak"],
+    "expiration_leeway": 5,
+    "not_before_leeway": 5,
+    "clock_skew_leeway": 5,
+    "token_policies": [KEYCLOAK_POLICY],
+    "token_no_default_policy": True,
     "token_type": "service",
     "token_ttl": 60,
     "token_max_ttl": 60,
@@ -176,7 +196,7 @@ def setup(token: str) -> None:
              stdin=(HERE / "keycloak-encrypt.hcl").read_text())
     bao_json("policy", "write", SEAL_POLICY, "-", token=token, stdin=(HERE / "notfall-versiegeln.hcl").read_text())
     revoke_stray_root_tokens(token)
-    new_keycloak_token(token)
+    altes_keycloak_token_widerrufen(token)
 
 
 def revoke_stray_root_tokens(token: str) -> None:
@@ -190,16 +210,29 @@ def revoke_stray_root_tokens(token: str) -> None:
             bao_json("token", "revoke", "-accessor", accessor, token=token)
 
 
-def new_keycloak_token(token: str) -> None:
-    """Neues Keycloak-Token (nur ``keycloak-encrypt``, ohne default-Policy, 12 h); das alte wird widerrufen."""
-    if KEYCLOAK_ACCESSOR.exists():
-        # Der Accessor ist kein Secret (er öffnet nichts), darf also Argument sein.
-        bao("token", "revoke", "-accessor", read_secret(KEYCLOAK_ACCESSOR), token=token)
-    auth = bao_json("token", "create", "-orphan", "-no-default-policy", f"-policy={KEYCLOAK_POLICY}",
-                    f"-ttl={KEYCLOAK_TTL}", f"-explicit-max-ttl={KEYCLOAK_TTL}", "-display-name=keycloak",
-                    "-format=json", token=token)["auth"]
-    write_secret(KEYCLOAK_TOKEN, auth["client_token"])
-    write_secret(KEYCLOAK_ACCESSOR, auth["accessor"])
+def altes_keycloak_token_widerrufen(token: str) -> bool:
+    """Weg 3: das lange Keycloak-Token (12 h) widerrufen und seine Dateien löschen. ``True``, wenn es eins gab."""
+    if not KEYCLOAK_ACCESSOR.exists():
+        KEYCLOAK_TOKEN.unlink(missing_ok=True)
+        return False
+    # Der Accessor ist kein Secret (er öffnet nichts), darf also Argument sein.
+    bao("token", "revoke", "-accessor", read_secret(KEYCLOAK_ACCESSOR), token=token)
+    KEYCLOAK_TOKEN.unlink(missing_ok=True)
+    KEYCLOAK_ACCESSOR.unlink(missing_ok=True)
+    return True
+
+
+def testtoken_erzeugen() -> tuple[str, str]:
+    """Nur für Prüfungen: Wegwerf-Token mit der Policy von Keycloak (5 min). Ergebnis: (Token, Accessor)."""
+    with admin_token() as token:
+        auth = bao_json("token", "create", "-orphan", "-no-default-policy", f"-policy={KEYCLOAK_POLICY}", "-ttl=5m",
+                        "-explicit-max-ttl=5m", "-display-name=pruefung", "-format=json", token=token)["auth"]
+    return auth["client_token"], auth["accessor"]
+
+
+def testtoken_widerrufen(accessor: str) -> None:
+    with admin_token() as token:
+        bao("token", "revoke", "-accessor", accessor, token=token)
 
 
 # ── Befehle ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -222,14 +255,14 @@ def cmd_init() -> str:
         del root
     if revoked.returncode != 0:
         raise Fehler("Root-Token nicht widerrufen: " + fehlerzeile(revoked.stderr))
-    return f"eingerichtet; Unseal-Key und Keycloak-Token in {SECRETS} (0600); Root-Token widerrufen"
+    return f"eingerichtet; Unseal-Key in {SECRETS} (0600); Root-Token widerrufen; danach: jwt"
 
 
 def cmd_einrichten() -> str:
-    """Transit, Policy und Keycloak-Token (erneut) einrichten; mehrfach aufrufbar."""
+    """Transit und Policies (erneut) einrichten, altes Keycloak-Token widerrufen; mehrfach aufrufbar."""
     with admin_token() as token:
         setup(token)
-    return f"eingerichtet; Keycloak-Token ({KEYCLOAK_TTL}) in {KEYCLOAK_TOKEN}"
+    return "eingerichtet; Keycloak meldet sich per JWT an (Rolle keycloak, Befehl jwt)"
 
 
 def cmd_jwt() -> str:
@@ -248,7 +281,12 @@ def cmd_jwt() -> str:
         policy = (HERE / "zugang-decrypt.hcl").read_text().replace("MOUNT_ACCESSOR", accessor)
         bao_json("policy", "write", DECRYPT_POLICY, "-", token=token, stdin=policy)
         bao_json("write", "auth/jwt/role/zugang", "-", token=token, stdin=json.dumps(JWT_ROLE))
-    return f"JWT-Anmeldung eingerichtet: Issuer {JWT_ISSUER}, Rolle zugang, Policy {DECRYPT_POLICY}"
+        bao_json("policy", "write", KEYCLOAK_POLICY, "-", token=token,
+                 stdin=(HERE / "keycloak-encrypt.hcl").read_text())
+        bao_json("write", "auth/jwt/role/keycloak", "-", token=token, stdin=json.dumps(KEYCLOAK_ROLE))
+        widerrufen = altes_keycloak_token_widerrufen(token)
+    return (f"JWT-Anmeldung eingerichtet: Issuer {JWT_ISSUER}, Rollen zugang ({DECRYPT_POLICY}) und keycloak "
+            f"({KEYCLOAK_POLICY})" + ("; altes Keycloak-Token widerrufen" if widerrufen else ""))
 
 
 def cmd_jwt_sperren() -> str:
@@ -268,19 +306,14 @@ def cmd_status() -> str:
     return f"initialisiert={status['initialized']} versiegelt={status['sealed']} version={status.get('version')}"
 
 
-def cmd_keycloak_token() -> str:
-    with admin_token() as token:
-        new_keycloak_token(token)
-    return f"neues Keycloak-Token ({KEYCLOAK_TTL}) in {KEYCLOAK_TOKEN}; altes widerrufen"
-
-
 def cmd_sperren() -> str:
-    """Notfall: Keycloak-Token widerrufen (Keycloak kann nichts mehr verschlüsseln). Später auch die JWT-Rolle."""
+    """Notfall: Rolle keycloak löschen (Keycloak kann nichts mehr verschlüsseln). Zurück mit: jwt"""
     with admin_token() as token:
-        result = bao("token", "revoke", "-accessor", read_secret(KEYCLOAK_ACCESSOR), token=token)
+        result = bao("delete", "auth/jwt/role/keycloak", token=token)
+        altes_keycloak_token_widerrufen(token)
     if result.returncode != 0:
         raise Fehler("Sperren fehlgeschlagen: " + fehlerzeile(result.stderr))
-    return "Keycloak-Token widerrufen; neu mit: keycloak-token"
+    return "Rolle keycloak gelöscht; Keycloak verschlüsselt nichts mehr; zurück mit: jwt"
 
 
 def cmd_versiegeln() -> str:
@@ -305,7 +338,6 @@ BEFEHLE = {
     "jwt-sperren": cmd_jwt_sperren,
     "unseal": cmd_unseal,
     "status": cmd_status,
-    "keycloak-token": cmd_keycloak_token,
     "sperren": cmd_sperren,
     "versiegeln": cmd_versiegeln,
 }

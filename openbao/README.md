@@ -7,7 +7,7 @@ Lokaler Prototyp auf dem Branch `zugang-lokal`, wird nicht gepusht. OpenBao vers
 - Nur im Netz `hka-tresor` (`internal`), kein Port auf dem Rechner. Hinweis: Der Rechner selbst erreicht die
   Container-IP (normal bei Docker unter Linux); andere Rechner und Container in anderen Netzen nicht.
 - Secrets liegen nur in `~/.config/hka-openbao/` (Ordner 0700, Dateien 0600), nie im Repo:
-  `unseal-key`, `keycloak-token`, `keycloak-token.accessor`.
+  `unseal-key` (seit Weg 3 kein Keycloak-Token mehr).
 - Es gibt kein dauerhaftes Root-Token. Das Root-Token der Einrichtung wird sofort widerrufen. Admin-Befehle holen
   sich mit dem Unseal-Key ein kurzes Root-Token (`generate-root`) und widerrufen es danach. Das geht nur über einen
   zweiten Listener auf `127.0.0.1:8210` im Container; im Netz bleibt `generate-root` gesperrt.
@@ -36,12 +36,12 @@ Solange OpenBao versiegelt ist, meldet Docker den Container als `unhealthy` (Hea
 
 ## Keycloak-Token
 
-Policy `keycloak-encrypt` (`keycloak-encrypt.hcl`): nur `transit/encrypt/p-*` mit `create` und `update`. Laufzeit
-12 h, danach neu holen (das alte wird widerrufen):
+Policy `keycloak-encrypt` (`keycloak-encrypt.hcl`): nur `transit/encrypt/p-*` mit `create` und `update`.
 
-```bash
-python3 openbao/bao_admin.py keycloak-token
-```
+Weg 3: Keycloak hat kein langes Token. Je Übergabe signiert es ein eigenes JWT mit dem Realm-Schlüssel
+(`aud=openbao-keycloak`, `sub=hka-zugang-keycloak`, 30 s) und meldet sich an der JWT-Rolle `keycloak` an. Das Token
+daraus hat nur `keycloak-encrypt`, gilt 60 s und genau einen Aufruf. `bao_admin.py jwt` richtet beide Rollen ein und
+widerruft ein altes 12-h-Token, falls es noch eins gibt. Prüfen: `python3 openbao/pruefen_weg3.py`.
 
 ## JWT-Anmeldung (Öffnen nur für die eigene Person)
 
@@ -78,7 +78,7 @@ Grenze: Das Log wächst; Rotieren (z. B. `logrotate` mit `SIGHUP`) ist für die 
 
 | Lage | Befehl | Wirkung | Zurück |
 |---|---|---|---|
-| Keycloak-Token könnte bekannt sein | `bao_admin.py sperren` | Token widerrufen, Keycloak verschlüsselt nichts mehr | `bao_admin.py keycloak-token` |
+| Keycloak soll nichts mehr verschlüsseln | `bao_admin.py sperren` | Rolle `keycloak` gelöscht, Keycloak verschlüsselt nichts mehr | `bao_admin.py jwt` |
 | Öffnen stoppen | `bao_admin.py jwt-sperren` | Rolle `zugang` gelöscht, niemand bekommt ein Token zum Entschlüsseln | `bao_admin.py jwt` |
 | Alles anhalten | `bao_admin.py versiegeln` | OpenBao versiegelt, niemand ver- oder entschlüsselt | `bao_admin.py unseal` |
 

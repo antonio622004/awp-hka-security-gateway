@@ -10,7 +10,7 @@ import org.keycloak.provider.ProviderConfigProperty;
 /**
  * Factory für {@link ZugangForm} ({@code hka-zugang-form}). Einstellungen (alle mit lokalem Standard) über die
  * SPI-Konfiguration {@code spi-authenticator-hka-zugang-form-…}: {@code bao-url}, {@code empfaenger-url},
- * {@code token-datei}.
+ * {@code bao-rolle} (JWT-Rolle in OpenBao, Weg 3).
  */
 public final class ZugangFormFactory extends UsernamePasswordFormFactory {
 
@@ -23,7 +23,7 @@ public final class ZugangFormFactory extends UsernamePasswordFormFactory {
         versand = new ZugangVersand(
                 config.get("bao-url", "http://openbao:8200"),
                 config.get("empfaenger-url", "http://zugang:8080/abliefern"),
-                config.get("token-datei", "/opt/keycloak/data/zugang/bao-token"));
+                config.get("bao-rolle", "keycloak"));
     }
 
     @Override

@@ -112,10 +112,19 @@ def plaintext(response: dict) -> str:
 
 
 def main() -> int:
+    """Verschlüsselt wird mit einem Wegwerf-Token mit der Policy von Keycloak (Weg 3: Keycloak selbst hat kein langes
+    Token mehr, sondern meldet sich je Übergabe per JWT an; das prüft ``pruefen_weg3.py``)."""
     admin.unseal()
+    kc_token, accessor = admin.testtoken_erzeugen()
+    try:
+        return pruefen(kc_token)
+    finally:
+        admin.testtoken_widerrufen(accessor)
+
+
+def pruefen(kc_token: str) -> int:
     personen = json.loads(admin.read_secret(testrealm.PERSONEN_DATEI))
     a, b = personen["zugang-a"], personen["zugang-b"]
-    kc_token = admin.read_secret(admin.KEYCLOAK_TOKEN)
 
     jwt_a = keycloak_token("zugang-a", a["password"])
     jwt_a_kurz = keycloak_token("zugang-a", a["password"], client="zugang-kurz")

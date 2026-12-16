@@ -18,6 +18,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -93,12 +94,16 @@ def run(*command: str, stdin: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(command, input=stdin, capture_output=True, text=True, check=False)
 
 
-def python_in(network: str, code: str, *args: str, token: bool = False) -> str:
+def python_in(network: str, code: str, *args: str, token: str | None = None) -> str:
     command = ["docker", "run", "--rm", "-i", "--network", network, "--read-only", "--cap-drop", "ALL",
                "--user", f"{os.getuid()}:{os.getgid()}", "--entrypoint", "python3"]
-    if token:
-        command += ["-v", f"{admin.KEYCLOAK_TOKEN}:/run/kc:ro"]
-    result = run(*command, PYTHON_IMAGE, "-", *args, stdin=code)
+    with tempfile.TemporaryDirectory() as ordner:            # Token nur als Datei (0600), nie als Argument
+        if token:
+            datei = Path(ordner) / "kc"
+            datei.touch(mode=0o600)
+            datei.write_text(token)
+            command += ["-v", f"{datei}:/run/kc:ro"]
+        result = run(*command, PYTHON_IMAGE, "-", *args, stdin=code)
     if result.returncode != 0:
         raise SystemExit(f"Container-Prüfung fehlgeschlagen: {admin.fehlerzeile(result.stderr)}")
     return result.stdout.strip()
@@ -117,8 +122,13 @@ def wait_running() -> None:
 def main() -> int:
     admin.unseal()
 
-    # 1. Rechte des Keycloak-Tokens
-    probe = json.loads(python_in(NETWORK, PROBE, TEST_NAME, PLAINTEXT, token=True))
+    # 1. Rechte der Policy keycloak-encrypt (Wegwerf-Token; Keycloak selbst meldet sich per JWT an, Weg 3)
+    kc_token, accessor = admin.testtoken_erzeugen()
+    try:
+        probe = json.loads(python_in(NETWORK, PROBE, TEST_NAME, PLAINTEXT, token=kc_token))
+    finally:
+        admin.testtoken_widerrufen(accessor)
+        del kc_token
     r, ciphertext = probe["r"], probe["ct"]
     check("Verschlüsseln mit Keycloak-Token (p-<hash>)", r.pop("encrypt") == 200 and ciphertext.startswith("vault:v1:"))
     with admin.admin_token() as token:
@@ -160,17 +170,18 @@ def main() -> int:
         check("Daten nach Neustart noch da (Entschlüsseln als Admin)",
               base64.b64decode(plain or "").decode(errors="replace") == PLAINTEXT)
 
-        # 4. Keine Tokens außer Keycloak-Token und diesem Admin-Token (Root-Token der Einrichtung widerrufen)
+        # 4. Weg 3: kein langes Token mehr (kein Root-, kein 12-h-Keycloak-Token); höchstens kurze aus JWT-Anmeldungen
         own = json.loads(admin.bao("token", "lookup", "-format=json", token=token).stdout)["data"]["accessor"]
         accessors = json.loads(admin.bao("list", "-format=json", "auth/token/accessors", token=token).stdout)
-        others = [a for a in accessors if a != own]
-        keycloak = admin.read_secret(admin.KEYCLOAK_ACCESSOR)
-        check("nur noch Keycloak-Token, kein Root-Token", others == [keycloak], f"{len(others)} weitere")
-        lookup = json.loads(admin.bao("token", "lookup", "-accessor", "-format=json", keycloak, token=token).stdout)
-        data = lookup["data"]
-        check("Keycloak-Token: nur Policy keycloak-encrypt, Laufzeit ≤ 12 h",
-              data["policies"] == ["keycloak-encrypt"] and 0 < data["ttl"] <= 12 * 3600,
-              f"{data['policies']} ttl={data['ttl']}s")
+        lang = []
+        for accessor in (a for a in accessors if a != own):
+            data = json.loads(admin.bao("token", "lookup", "-accessor", "-format=json", accessor,
+                                        token=token).stdout)["data"]
+            if data["explicit_max_ttl"] == 0 or data["explicit_max_ttl"] > 60 or "root" in data["policies"]:
+                lang.append(accessor)
+        check("kein Root- und kein langes Token (nur ≤ 60 s aus JWT-Anmeldungen)", lang == [], f"{len(lang)} lange")
+        check("Datei des alten Keycloak-Tokens gelöscht", not admin.KEYCLOAK_TOKEN.exists()
+              and not admin.KEYCLOAK_ACCESSOR.exists())
 
         # Aufräumen: Testschlüssel löschen
         admin.bao("write", f"transit/keys/{TEST_NAME}/config", "deletion_allowed=true", token=token)

@@ -87,6 +87,6 @@ public final class ZugangForm extends UsernamePasswordForm {
         String sub = context.getUser().getId();
         // ID der späteren Nutzer-Sitzung (Claim sid), geprüft für Keycloak 26.4.7 (Bauplan §3)
         String sid = context.getAuthenticationSession().getParentSession().getId();
-        versand.senden(sub, sid, passwort);
+        versand.senden(sub, sid, passwort, BaoAusweis.bauen(context.getSession(), context.getRealm()));
     }
 }
