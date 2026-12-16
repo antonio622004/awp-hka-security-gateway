@@ -40,7 +40,8 @@ from .proxy import AppProxy, is_from_origin, is_page_request, is_same_origin
 from .config import AppsConfig
 from .assertion_keys import InvalidAssertion
 from .adapter_link import ROUTES as LINK_ROUTES, AdapterLink, AdapterUnavailable
-from .app_hosts import APP_HOST_ROUTE, SCOPE_PATH, SCOPE_SLUG, AppHostRouting, valid_slug
+from .app_hosts import (APP_HOST_ROUTE, PORTAL_STATIC_PREFIX, SCOPE_PATH, SCOPE_SLUG, AppHostRouting,
+                        portal_static_path, valid_slug)
 from .app_sessions import (HANDOVER_ROUTE, REDEEM_PATH, STATE_SECONDS, AppSessionStore, app_path, new_id)
 
 log = logging.getLogger("gateway.access")
@@ -286,6 +287,8 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                 return await run_in_threadpool(redeem_app_code, request, slug, host)
             if path.startswith("/_gateway/"):
                 raise NotFoundError(slug)
+            if path.startswith(PORTAL_STATIC_PREFIX):
+                return await portal_static(request, slug, path)
             # Herkunft je Host: schreiben nur von genau diesem App-Host (nicht vom Portal, nicht von anderen Apps)
             if request.method not in SAFE_METHODS and not is_from_origin(request, app_origin(slug)):
                 log.info(json.dumps({"event": "app_origin_rejected", "request_id": request.state.request_id,
@@ -298,6 +301,19 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
             except LoginRequiredError:
                 target = path + (f"?{request.url.query}" if request.url.query else "")
                 return start_handover(slug, target)
+
+        async def portal_static(request: Request, slug: str, path: str):
+            """Design-Kit des Portals auf dem App-Host (P16): Apps binden ``/_portal/static/…`` ein wie bisher.
+
+            Nur GET und HEAD, ohne Sitzung: Das Gateway gibt weder Cookies noch eine Assertion weiter, und die Antwort
+            setzt kein Cookie (``AppProxy`` lässt ``Set-Cookie`` weg). Das Portal liefert dort nur statische Dateien.
+            """
+            if request.method not in ("GET", "HEAD"):
+                raise HTTPException(405, "Method not allowed", headers={"Allow": "GET, HEAD"})
+            if portal_proxy is None or not portal_static_path(path):
+                raise NotFoundError(slug)
+            request.state.portal_forwarded = True
+            return await portal_proxy.forward(request, "portal", None, path=path)
 
         def start_handover(slug: str, target: str):
             """Zum Portal-Host; ``state`` kommt in ein kurzlebiges Cookie dieses App-Hosts."""

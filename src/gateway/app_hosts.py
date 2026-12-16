@@ -27,6 +27,14 @@ SCOPE_SLUG: Final = "gateway.app_host.slug"
 SCOPE_PATH: Final = "gateway.app_host.path"
 #: CSS und Schriften der Fehlerseiten des Gateways: auch auf App-Hosts vom Gateway, nie von der App
 KIT_PREFIX: Final = "/_gateway/kit/"
+#: Design-Kit des Portals: auf App-Hosts vom Portal, nur GET/HEAD, ohne Cookies, Assertion und Set-Cookie
+PORTAL_STATIC_PREFIX: Final = "/_portal/static/"
+_PORTAL_STATIC: Final = re.compile(r"/_portal/static/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*")
+
+
+def portal_static_path(path: str) -> bool:
+    """Ob ``path`` eine Datei des Design-Kits ist: nur einfache Namen, kein ``..``, kein ``//``, nichts Kodiertes."""
+    return len(path) <= 256 and _PORTAL_STATIC.fullmatch(path) is not None and "/../" not in path + "/"
 
 
 def valid_slug(slug: object) -> bool:

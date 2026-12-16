@@ -63,14 +63,15 @@ class AppProxy:
         await self.client.aclose()
 
     async def forward(
-        self, request: Request, slug: str, assertion: str, *, navigation_token: str | None = None,
+        self, request: Request, slug: str, assertion: str | None, *, navigation_token: str | None = None,
         language: str | None = None, path: str | None = None,
     ) -> Response:
         """Anfrage unverändert im Pfad an die App weitergeben und die Antwort durchreichen.
 
         :param request: Anfrage der Person
         :param slug: Slug der App
-        :param assertion: Token, ersetzt jede mitgeschickte Kopfzeile ``X-Portal-Assertion``
+        :param assertion: Token, ersetzt jede mitgeschickte Kopfzeile ``X-Portal-Assertion``; ``None``: ohne Token
+            (nur das Design-Kit des Portals auf App-Hosts, P16)
         :param language: ``de`` oder ``en``; ersetzt ``Accept-Language`` (die Wahl der Person steht in einem Cookie, das nicht weitergegeben wird)
         :param path: Pfad bei der App, Standard: Pfad der Anfrage (App-Hosts, P16: ohne ``/apps/<slug>``)
         :return: Antwort der App ohne ``Set-Cookie``
@@ -134,7 +135,8 @@ class AppProxy:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _request_headers(self, request: Request, assertion: str, language: str | None = None) -> list[tuple[str, str]]:
+    def _request_headers(self, request: Request, assertion: str | None,
+                         language: str | None = None) -> list[tuple[str, str]]:
         """Kopfzeilen für die App: ohne Cookie und fremdes Token, mit echtem Token.
 
         :param request: Anfrage der Person
@@ -147,8 +149,9 @@ class AppProxy:
         if language is not None:
             headers = [(k, v) for k, v in headers if k.lower() != "accept-language"]
             headers.append(("Accept-Language", language))
+        if assertion is not None:
+            headers.append(("X-Portal-Assertion", assertion))
         headers += [
-            ("X-Portal-Assertion", assertion),
             ("X-Request-Id", request.state.request_id),
             ("X-Forwarded-For", request.client.host if request.client else ""),
             ("X-Forwarded-Proto", request.url.scheme),
