@@ -21,6 +21,7 @@ services:
     environment:
       # Öffentliche Adresse und Cookies
       GW_PUBLIC_URL: ${GW_PUBLIC_URL:-http://localhost:18080}
+      GW_APP_DOMAIN: ${GW_APP_DOMAIN:-}
       GW_ASSERTION_ISSUER: ${GW_ASSERTION_ISSUER:-${GW_PUBLIC_URL:-http://localhost:18080}/}
       GW_COOKIE_SECURE: ${GW_COOKIE_SECURE:-false}
       GW_DEMO_ENABLED: ${GW_DEMO_ENABLED:-false}

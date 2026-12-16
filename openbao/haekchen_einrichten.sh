@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ZIEL="${ZIEL:-dienst}"
 KEYCLOAK="${KEYCLOAK:-hka-local-keycloak-1}"
-ADAPTER="${ADAPTER:-$(cd .. && pwd)/awp-hka-adapter-zugang-lokal}"
+ADAPTER="${ADAPTER:-$(cd .. && pwd)/awp-hka-adapter}"
 BAO_SECRETS="${HKA_OPENBAO_SECRETS:-$HOME/.config/hka-openbao}"
 ZUG_SECRETS="${HKA_ZUGANG_SECRETS:-$HOME/.config/hka-zugang}"
 case "$ZIEL" in dienst|stub) ;; *) echo "ZIEL muss dienst oder stub sein" >&2; exit 1 ;; esac

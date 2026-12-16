@@ -1,6 +1,6 @@
 # OpenBao (lokal, Zugangsdienst)
 
-Lokaler Prototyp auf dem Branch `zugang-lokal`, wird nicht gepusht. OpenBao verschlüsselt mit Transit je Person
+OpenBao verschlüsselt mit Transit je Person
 (Schlüssel `p-<hash>`). Keycloak darf nur verschlüsseln.
 
 - Server-Modus ohne dev, Speicher `raft` im Volume `hka-openbao-data`.
@@ -15,10 +15,15 @@ Lokaler Prototyp auf dem Branch `zugang-lokal`, wird nicht gepusht. OpenBao vers
 ## Start und Einrichtung
 
 ```bash
-docker compose -f openbao/compose.yml up -d
-python3 openbao/bao_admin.py init      # einmalig: Unseal-Key, Transit, Policy, Keycloak-Token
+make server-up
+python3 openbao/bao_admin.py unseal
 python3 openbao/bao_admin.py status
 ```
+
+Der normale Stack verwendet die bestehenden Volumes `hka-openbao-data` und `hka-openbao-audit` sowie
+die internen Netze `hka-tresor`, `zugang-intern` und `zugang-sim`. Ein vorhandenes Volume nicht neu initialisieren.
+In `server/.env` müssen `ZUGANG_UID`, `ZUGANG_GID`, die IPv4-Netze `ZUGANG_TRESOR_NETZ` und
+`ZUGANG_INTERN_NETZ` sowie die Dateipfade `ZUGANG_ZUG_PRIVAT` und `ZUGANG_KEYCLOAK_PUBKEY` gesetzt sein.
 
 `einrichten` macht Transit, Policies und Keycloak-Token erneut (mehrfach aufrufbar) und widerruft
 liegengebliebene Root-Tokens.

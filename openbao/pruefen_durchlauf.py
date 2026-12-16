@@ -50,7 +50,7 @@ from fastapi.testclient import TestClient
 
 HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[1]
-SDK = Path(os.environ.get("HKA_SDK_PYTHON", WORKSPACE / "awp-hka-intranet-portal-zugang-lokal/sdk/python"))
+SDK = Path(os.environ.get("HKA_SDK_PYTHON", WORKSPACE / "awp-hka-intranet-portal/sdk/python"))
 sys.path.insert(0, str(SDK))
 
 from gateway.app import create_app  # noqa: E402

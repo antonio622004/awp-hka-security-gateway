@@ -1,4 +1,4 @@
-# Lokaler Gesamtstart: Security-Gateway (mit Redis und Keycloak), Portal und bwSync-Adapter.
+# Lokaler Gesamtstart mit Gateway, Redis, Keycloak, Portal, Adapter, OpenBao und Zugangsdienst.
 # Einmalig vorher: make server-init (erzeugt server/.env, Secrets in server/.secrets/ und die Portal-Ordner).
 # Aufruf (im Gateway-Repo):  make server-up   |   make server-down
 # Voraussetzung: awp-hka-intranet-portal und awp-hka-adapter liegen neben diesem Repository.
@@ -11,12 +11,17 @@ name: hka-local
 include:
   - path: ../gateway/compose.yml                                          # gateway, gateway-redis, keycloak
   - path: ../../awp-hka-intranet-portal/extras/compose/backend/compose.yml  # backend (Portal)
-  - path: ../../awp-hka-adapter/compose.yml                                 # adapter
+  - path: ../../awp-hka-adapter/compose.yml
+  - path: ../../awp-hka-adapter/zugang/compose.yml
 
 # Test-IdP für Shibboleth (HKA-128), nur lokal und nur mit Profil: tools/shib-test.sh an|aus (docs/shibboleth.md).
 # Ein zweites Keycloak spielt das Shibboleth der Hochschule (SAML). Testpersonen wie im Realm hka, Passwort wie lokal.
 # Nie auf der VM, nie im Betriebspaket: vm/compose.yml bindet diese Datei nicht ein.
 services:
+  openbao:
+    extends:
+      file: ../openbao/compose.yml
+      service: openbao
   test-idp:
     profiles: [shib-test]
     image: quay.io/keycloak/keycloak:26.4
@@ -39,3 +44,14 @@ services:
 
 networks:
   test-idp: {}                # eigenes Netz: Keycloak und Test-IdP sprechen nie direkt miteinander (SAML über den Browser)
+  tresor:
+    external: true
+    name: hka-tresor
+
+volumes:
+  openbao-data:
+    external: true
+    name: hka-openbao-data
+  openbao-audit:
+    external: true
+    name: hka-openbao-audit

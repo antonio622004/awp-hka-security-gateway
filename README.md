@@ -28,20 +28,27 @@ Voraussetzungen: Linux, WSL2 oder DevContainer; Docker mit Compose v2; [uv](http
    make server-init
    ```
 
-   Legt Secrets in `server/.secrets/` an (Signierschlüssel, Registry-Token, Adapter-Schlüssel, Client-Secret
-   aus dem Realm), schreibt `server/.env` aus `server/.env.example` und die Datenordner des Portals
+   Legt Secrets in `server/.secrets/` an (Signierschlüssel, Registry-Token, Adapter-Schlüssel und zufälliges
+   Client-Secret), schreibt `server/.env` aus `server/.env.example` und die Datenordner des Portals
    (`awp-hka-intranet-portal/.local/portal/`). Den Adapter-Schlüssel nie neu erzeugen, wenn schon
    bwSync-Zugänge gespeichert sind.
 
-3. Stack bauen und starten:
+   Für den Zugangsdienst setzt dieser Start die eingerichteten [OpenBao-Netze und Schlüssel](openbao/README.md)
+   sowie die lokalen Wheels in `../_analyse/wheels` voraus. `make server-init` allein erzeugt diese nicht.
+
+3. Stack mit OpenBao und Zugangsdienst bauen und starten:
 
    ```sh
    make server-up      # docker compose -f server/compose.yml up -d --build
+   python3 openbao/bao_admin.py unseal
    ```
 
    Keycloak braucht beim ersten Start 20–40 Sekunden. Dann **http://localhost:18080** öffnen und mit einer
    Testperson aus `keycloak/hka-realm.json` anmelden (nur lokal; Studierende z. B. `alexandru`, `antonio`,
    Verwaltung `admin`, Dokumentation bearbeiten `entwickler`). Keycloak-Konsole: http://localhost:8180 (Benutzer `admin`, Passwort in `server/.env`).
+
+   Der normale Realm `hka` übergibt keine persönlichen Passwörter. Ohne eingerichtetes Fachkonto
+   melden Posteingang und Kurse ein fehlendes Konto. Sie zeigen keine Testdaten als Ersatz.
 
 4. Eine App in das Netz `hka-portal-apps` bringen und im Portal registrieren:
 
