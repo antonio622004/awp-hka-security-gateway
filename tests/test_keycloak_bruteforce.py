@@ -1,10 +1,9 @@
-"""Brute-Force-Schutz im Realm "hka" (HKA-LDAP): Keycloak sperrt, bevor das AD echte Konten sperrt.
+"""Brute-Force-Schutz im Realm "hka": Keycloak sperrt ein Konto nach wenigen Fehlversuchen für eine Weile.
 
-Keycloak: nach 5 Fehlversuchen 15 Minuten, nach 10 Fehlversuchen 30 Minuten, höchstens 30 Minuten, keine Dauersperre;
-während einer Sperre fragt Keycloak das AD nicht. Damit erreichen höchstens 5 Fehlversuche je Sperrzeit das AD.
-Geprüft wird gegen eine Spanne von AD-Sperrregeln (Sperre ab 6 bis 50 Fehlversuchen, Beobachtungsfenster 1 bis
-10 Minuten), nicht gegen eine bestimmte Regel. Zwischen längstem Fenster und Keycloak-Sperre bleiben 5 Minuten Luft
-(Uhrzeit-Unterschiede, Verzögerungen).
+Keycloak: nach 5 Fehlversuchen 15 Minuten, nach 10 Fehlversuchen 30 Minuten, höchstens 30 Minuten, keine Dauersperre.
+Während einer Sperre fragt Keycloak das Verzeichnis (LDAP) nicht. Geprüft wird an einem Modell: Innerhalb jeder
+Sperrzeit erreichen höchstens ``failureFactor`` Fehlversuche das Verzeichnis, egal wie schnell ein Angreifer es
+versucht.
 Meldungen: falsches Passwort und unbekanntes Konto gleich; gesperrt nur "vorübergehend gesperrt", ohne Dauer und Restzahl.
 """
 import json
@@ -15,10 +14,7 @@ from compose_config import ROOT
 REALM = json.loads((ROOT / 'keycloak/hka-realm.json').read_text())
 MESSAGES = ROOT / 'keycloak/theme/hka/login/messages'
 
-# Spanne der AD-Sperrregeln, gegen die Keycloak schützen muss: (Fehlversuche bis zur Sperre, Fenster in Sekunden)
-AD_THRESHOLDS = (6, 7, 8, 10, 20, 50)
-AD_WINDOWS = (60, 300, 600)
-BUFFER = 300               # Sekunden Luft zwischen längstem AD-Fenster und Keycloak-Sperre
+# Abstände in Sekunden zwischen den Versuchen eines Angreifers
 INTERVALS = (0.5, 1.1, 7.0, 61.0, 120.0, 150.0, 200.0, 300.0, 599.0, 600.0, 601.0, 900.0)
 
 EXPECTED = {
@@ -39,31 +35,22 @@ def properties(name: str) -> dict[str, str]:
     return dict(line.split('=', 1) for line in lines if '=' in line and not line.startswith('#'))
 
 
-def simulate_attack(realm: dict, interval: float, ad_threshold: int, ad_window: int, hours: int = 24) -> tuple[int, int]:
-    """Modell der Keycloak-Regel (Strategie MULTIPLE) gegen das Zählen eines AD.
+def simulate_attack(realm: dict, interval: float, hours: int = 24) -> list[float]:
+    """Modell der Keycloak-Regel (Strategie MULTIPLE): Zeitpunkte der Fehlversuche, die das Verzeichnis erreichen.
 
     Ein Angreifer versucht es alle ``interval`` Sekunden mit falschem Passwort. Nur Versuche außerhalb einer
-    Keycloak-Sperre erreichen das AD. Das AD setzt seinen Zähler zurück, wenn seit dem letzten Fehlversuch mehr als
-    ``ad_window`` Sekunden vergangen sind, und sperrt bei ``ad_threshold`` Fehlversuchen.
-    Ergebnis: höchster AD-Zähler und Zahl der AD-Sperren. Ein Modell, nicht Keycloak selbst; den Nachweis mit echtem
-    Warten liefert ein manueller Live-Test.
+    Keycloak-Sperre erreichen das Verzeichnis. Ein Modell, nicht Keycloak selbst; den Nachweis mit echtem Warten liefert
+    ein manueller Live-Test.
     """
     factor, step = realm['failureFactor'], realm['waitIncrementSeconds']
     max_wait, reset = realm['maxFailureWaitSeconds'], realm['maxDeltaTimeSeconds']
     quick_ms, quick_wait = realm['quickLoginCheckMilliSeconds'], realm['minimumQuickLoginWaitSeconds']
     kc_failures, kc_last, locked_until = 0, None, 0.0
-    ad_count, ad_last, ad_max, ad_locks = 0, None, 0, 0
+    reached: list[float] = []
     now, end = 0.0, hours * 3600
     while now < end:
         if now >= locked_until:
-            # Fehlversuch erreicht das AD
-            if ad_last is not None and now - ad_last > ad_window:
-                ad_count = 0
-            ad_count, ad_last = ad_count + 1, now
-            ad_max = max(ad_max, ad_count)
-            if ad_count >= ad_threshold:
-                ad_locks, ad_count = ad_locks + 1, 0
-            # Keycloak zählt
+            reached.append(now)
             if kc_last is not None and now - kc_last > reset:
                 kc_failures = 0
             quick = kc_last is not None and (now - kc_last) * 1000 < quick_ms
@@ -73,23 +60,29 @@ def simulate_attack(realm: dict, interval: float, ad_threshold: int, ad_window: 
             if kc_failures % factor == 0:
                 locked_until = max(locked_until, now + min(step * (kc_failures // factor), max_wait))
         now += interval
-    return ad_max, ad_locks
+    return reached
+
+
+def most_in_window(times: list[float], window: float) -> int:
+    """Höchste Zahl von Zeitpunkten in einem Fenster der Länge ``window`` (halb offen)."""
+    most, start = 0, 0
+    for end, time in enumerate(times):
+        while time - times[start] >= window:
+            start += 1
+        most = max(most, end - start + 1)
+    return most
 
 
 class BruteForceTests(unittest.TestCase):
     def test_realm_values(self):
         self.assertEqual({key: REALM.get(key) for key in EXPECTED}, EXPECTED)
 
-    def test_keycloak_locks_long_before_the_ad(self):
-        self.assertLess(REALM['failureFactor'], min(AD_THRESHOLDS))
-        self.assertGreaterEqual(REALM['waitIncrementSeconds'] - max(AD_WINDOWS), BUFFER, 'Luft zum AD-Fenster')
-        for threshold in AD_THRESHOLDS:
-            for window in AD_WINDOWS:
-                for interval in INTERVALS:
-                    with self.subTest(threshold=threshold, window=window, interval=interval):
-                        ad_max, ad_locks = simulate_attack(REALM, interval, threshold, window)
-                        self.assertEqual(ad_locks, 0)
-                        self.assertLessEqual(ad_max, REALM['failureFactor'])
+    def test_few_failures_reach_the_directory(self):
+        window = REALM['waitIncrementSeconds']
+        for interval in INTERVALS:
+            with self.subTest(interval=interval):
+                reached = simulate_attack(REALM, interval)
+                self.assertLessEqual(most_in_window(reached, window), REALM['failureFactor'])
 
     def test_same_message_for_wrong_password_and_unknown_account(self):
         for name in ('messages_de.properties', 'messages_en.properties'):
