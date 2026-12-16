@@ -24,6 +24,7 @@ class Session:
     :ivar expires_at: Ende der absoluten Laufzeit (Unix-Zeit)
     :ivar refresh_token: Refresh-Token des IdP, nur zum Neulesen der Rollen (HKA-132); nie in Logs oder Antworten
     :ivar roles_at: Wann die Rollen zuletzt beim IdP gelesen wurden (Unix-Zeit)
+    :ivar zug: Access-Token für den Zugangsdienst, nur verschlüsselt (``zug.py``); nie in Logs
     """
     sid: str
     sub: str
@@ -34,6 +35,7 @@ class Session:
     expires_at: int = 0
     refresh_token: str | None = field(default=None, repr=False)
     roles_at: int = 0
+    zug: str | None = field(default=None, repr=False)
 
     def has_role(self, role: str) -> bool:
         """Ob die Session eine Rolle hat.

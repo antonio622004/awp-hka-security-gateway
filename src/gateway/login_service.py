@@ -124,6 +124,8 @@ class LoginService:
             roles=roles,
             id_token=tokens.id_token,
             refresh_token=tokens.refresh_token,
+            # Nur mit Access-Token: daraus baut der Store den verschlüsselten zug (zug.py), gespeichert wird es nicht
+            **({"access_token": tokens.access_token} if tokens.access_token else {}),
         )
         return FinishedLogin(session=session, next=record["next"])
 

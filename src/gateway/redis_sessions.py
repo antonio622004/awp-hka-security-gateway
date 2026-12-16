@@ -57,7 +57,7 @@ class RedisSessionStore:
         self._clock = clock
 
     def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
-               refresh_token: str | None = None) -> Session:
+               refresh_token: str | None = None, zug: str | None = None) -> Session:
         """Eine Session anlegen und im Set des Benutzers vermerken.
 
         :param sub: Subject des IdP
@@ -79,6 +79,7 @@ class RedisSessionStore:
             expires_at=now + self._absolute,
             refresh_token=refresh_token,
             roles_at=now,
+            zug=zug,
         )
         key = f"{PREFIX}sess:{session.sid}"
         user_key = _user_key(sub)
@@ -88,6 +89,7 @@ class RedisSessionStore:
                 "csrf": session.csrf, "created": now, "last_seen": now, "roles_at": now,
                 **({"id_token": id_token} if id_token else {}),
                 **({"refresh_token": refresh_token} if refresh_token else {}),
+                **({"zug": zug} if zug else {}),
             })
             pipe.expire(key, self._idle)
             pipe.sadd(user_key, session.sid)
@@ -131,10 +133,11 @@ class RedisSessionStore:
             expires_at=int(data["created"]) + self._absolute,
             refresh_token=data.get("refresh_token"),
             roles_at=int(data.get("roles_at", 0)),  # Sessions von vor HKA-132: 0, also sofort neu lesen
+            zug=data.get("zug"),
         )
 
     def update_roles(self, sid: str, *, read_at: int, roles: frozenset[str], roles_at: int, id_token: str,
-                     refresh_token: str) -> bool:
+                     refresh_token: str, zug: str | None = None) -> bool:
         """Neu gelesene Rollen und die neuen Token in eine bestehende Session schreiben (HKA-132).
 
         Geschrieben wird nur, wenn die Session noch existiert und ``roles_at`` noch ``read_at`` ist. Hat ein paralleler
@@ -148,6 +151,7 @@ class RedisSessionStore:
         :param roles_at: Zeitpunkt des Neulesens
         :param id_token: Neues ID-Token (für ``id_token_hint``)
         :param refresh_token: Neues Refresh-Token
+        :param zug: Neuer ``zug`` (verschlüsselt) oder ``None``: dann wird der alte gelöscht
         :return: ``True``, falls die Session noch existiert, ``False``, falls sie inzwischen gelöscht ist
         :rtype: bool
         """
@@ -163,7 +167,10 @@ class RedisSessionStore:
                         return True
                     pipe.multi()
                     pipe.hset(key, mapping={"roles": json.dumps(sorted(roles)), "roles_at": roles_at,
-                                            "id_token": id_token, "refresh_token": refresh_token})
+                                            "id_token": id_token, "refresh_token": refresh_token,
+                                            **({"zug": zug} if zug else {})})
+                    if not zug:
+                        pipe.hdel(key, "zug")
                     pipe.execute()
                     return True
                 except WatchError:

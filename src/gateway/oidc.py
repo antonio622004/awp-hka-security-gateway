@@ -48,10 +48,12 @@ class IdpTokens:
     :ivar claims: Claims des geprüften ID-Tokens
     :ivar id_token: Das ID-Token, nur als ``id_token_hint`` für die Abmeldung
     :ivar refresh_token: Refresh-Token, nur für das Neulesen der Rollen; nie in Logs oder Antworten
+    :ivar access_token: Access-Token, nur um daraus ``zug`` zu bauen (``zug.py``); nie gespeichert, nie in Logs
     """
     claims: dict[str, Any]
     id_token: str
     refresh_token: str = field(repr=False)
+    access_token: str | None = field(default=None, repr=False)
 
 
 def pkce_challenge(verifier: str) -> str:
@@ -145,7 +147,7 @@ class OidcClient:
         if not refresh_token:
             # Ohne Refresh-Token könnte das Gateway die Rollen nicht neu lesen (HKA-132): lieber gar keine Session.
             raise OidcError("token response without refresh_token")
-        return IdpTokens(self._validate(id_token, nonce), id_token, refresh_token)
+        return IdpTokens(self._validate(id_token, nonce), id_token, refresh_token, response.get("access_token"))
 
     def refresh(self, refresh_token: str, *, sub: str) -> IdpTokens:
         """Mit dem Refresh-Token ein neues ID-Token holen, z. B. um die Rollen neu zu lesen (HKA-132).
@@ -168,7 +170,7 @@ class OidcClient:
         claims = self._validate(id_token, None)
         if claims["sub"] != sub:
             raise OidcGrantRejected("sub changed on refresh")
-        return IdpTokens(claims, id_token, response.get("refresh_token") or refresh_token)
+        return IdpTokens(claims, id_token, response.get("refresh_token") or refresh_token, response.get("access_token"))
 
     def _hint_matches_current_keys(self, id_token: str) -> bool:
         """Ob das ID-Token noch mit den aktuellen Schlüsseln des IdP verifiziert werden kann.

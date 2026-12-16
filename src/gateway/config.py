@@ -98,6 +98,7 @@ class Settings:
     max_inflight: int = 256
     queue_seconds: float = 2.0
     adapter_url: str | None = None
+    zug_pubkey: Path | None = None  # öffentlicher Schlüssel des Zugangsdienstes (Branch zugang-lokal)
 
     def __post_init__(self):
         if self.lang_cookie is None:
@@ -217,4 +218,5 @@ class Settings:
             registry_url=os.environ.get("GW_REGISTRY_URL"),
             adapter_url=os.environ.get("GW_ADAPTER_URL"),
             registry_token_file=optional_path("GW_REGISTRY_SERVICE_TOKEN_FILE"),
+            zug_pubkey=optional_path("GW_ZUG_PUBKEY_FILE"),
         )

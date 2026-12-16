@@ -24,6 +24,7 @@ from .oidc import OidcClient, OidcGrantRejected
 from .redis_sessions import RedisSessionStore
 from .roles import RoleMapper
 from .sessions import Session
+from .zug import ZugBauer
 
 # Obergrenze aus HKA-132 (AK1, AK2): Älter dürfen die Rollen in einer Assertion nie sein.
 MAX_ROLE_AGE_SECONDS: Final = 60
@@ -35,7 +36,7 @@ class RefreshingSessionStore:
     """Session-Store, der beim Lesen die Rollen bei Bedarf beim IdP neu liest; sonst wie ``RedisSessionStore``."""
 
     def __init__(self, store: RedisSessionStore, oidc: OidcClient, role_mapper: RoleMapper, *,
-                 refresh_seconds: int, clock: Callable[[], float] = time.time) -> None:
+                 refresh_seconds: int, clock: Callable[[], float] = time.time, zug: ZugBauer | None = None) -> None:
         """Konstruktor.
 
         :param store: Session-Store in Redis
@@ -43,17 +44,20 @@ class RefreshingSessionStore:
         :param role_mapper: Dieselbe Zuordnung wie beim Login
         :param refresh_seconds: Ab diesem Alter werden die Rollen neu gelesen (1 bis ``MAX_ROLE_AGE_SECONDS``)
         :param clock: Uhr, für Tests austauschbar
+        :param zug: Baut aus dem Access-Token den ``zug`` für den Zugangsdienst; ``None``: kein ``zug``
         """
         self._store = store
         self._oidc = oidc
         self._mapper = role_mapper
         self._refresh = refresh_seconds
         self._clock = clock
+        self._zug = zug
 
     def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
-               refresh_token: str | None = None) -> Session:
-        """Wie :meth:`RedisSessionStore.create`."""
-        return self._store.create(sub, name, roles, id_token, refresh_token)
+               refresh_token: str | None = None, access_token: str | None = None) -> Session:
+        """Wie :meth:`RedisSessionStore.create`; aus ``access_token`` wird nur der verschlüsselte ``zug`` gespeichert."""
+        zug = self._zug.bauen(access_token, sub=sub) if self._zug else None
+        return self._store.create(sub, name, roles, id_token, refresh_token, zug=zug)
 
     def delete(self, sid: str) -> None:
         """Wie :meth:`RedisSessionStore.delete`."""
@@ -117,11 +121,12 @@ class RefreshingSessionStore:
             self._store.delete(session.sid)
             return None
         roles = self._mapper.map_roles(session.sub, tokens.claims)
+        zug = self._zug.bauen(tokens.access_token, sub=session.sub) if self._zug else None
         if not self._store.update_roles(session.sid, read_at=session.roles_at, roles=roles, roles_at=now,
-                                        id_token=tokens.id_token, refresh_token=tokens.refresh_token):
+                                        id_token=tokens.id_token, refresh_token=tokens.refresh_token, zug=zug):
             return None  # während des Refresh abgemeldet oder abgelaufen
         if roles != session.roles:
             logger.info("roles_changed added={} removed={}", sorted(roles - session.roles),
                         sorted(session.roles - roles))
         return replace(session, roles=roles, roles_at=now, id_token=tokens.id_token,
-                       refresh_token=tokens.refresh_token)
+                       refresh_token=tokens.refresh_token, zug=zug)

@@ -11,6 +11,7 @@ import logging
 from .assertion_keys import TOKEN_VERSION, SigningKeys
 from .config import AssertionConfig
 from .sessions import Session as SessionDTO
+from .zug import braucht_zug
 
 class AppDTO(Protocol):
     """Only assertion inputs; registry storage remains in the portal."""
@@ -43,7 +44,8 @@ class AssertionService:
         """Token für eine Person und eine App.
 
         ``aud`` enthält den Slug und ``portal`` (für ``/nav``), bei Apps mit Adaptern auch ``adapters``.
-        ``email`` fehlt, weil die Session keine E-Mail-Adresse speichert.
+        ``email`` fehlt, weil die Session keine E-Mail-Adresse speichert. ``zug`` (verschlüsselt, nur für den
+        Zugangsdienst) bekommen nur Apps mit einem Recht ``zugang:<system>`` im Manifest.
 
         :param session: Angemeldete Session
         :param app: App, die aufgerufen wird
@@ -56,8 +58,10 @@ class AssertionService:
         scopes: Final = [scope for scope in app.adapters if scope not in LINK_SCOPES]
         if scopes:
             audience.append(ADAPTERS_AUDIENCE)
+        zug: Final = getattr(session, "zug", None) if braucht_zug(scopes) else None
         return self.keys.sign(
             {
+                **({"zug": zug} if zug else {}),
                 "iss": self.cfg.issuer,
                 "sub": session.sub,
                 "name": session.name,
