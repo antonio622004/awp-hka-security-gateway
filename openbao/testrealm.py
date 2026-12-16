@@ -121,6 +121,9 @@ def gateway_einrichten(realm_name: str = "zugang-test") -> None:
     secret = secrets.token_urlsafe(32)
     kcadm("create", "clients", "-r", realm_name, "-f", "-", stdin=json.dumps(gateway_client(secret)))
     admin.write_secret(GATEWAY_SECRET, secret)
+    # Sitzungsende: Abmelden bei Keycloak meldet sub+sid an den Zugangsdienst (keycloak/erweiterung, hka-zugang-ende)
+    kcadm("update", f"realms/{realm_name}", "-f", "-",
+          stdin=json.dumps({"eventsListeners": ["jboss-logging", "hka-zugang-ende"]}))
 
 
 def browser_client() -> dict:
@@ -247,6 +250,7 @@ if __name__ == "__main__":
             gateway_einrichten()
         finally:
             subprocess.run(["docker", "exec", KEYCLOAK, "rm", "-f", KCADM_CONFIG], capture_output=True, check=False)
-        print(f"Client {GATEWAY_CLIENT} mit Scope zugang angelegt; Secret in {GATEWAY_SECRET} (0600)")
+        print(f"Client {GATEWAY_CLIENT} mit Scope zugang und Listener hka-zugang-ende eingerichtet; "
+              f"Secret in {GATEWAY_SECRET} (0600)")
         sys.exit(0)
     sys.exit(main())

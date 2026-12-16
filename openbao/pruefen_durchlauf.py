@@ -11,13 +11,16 @@
 * Zugangsdienst, OpenBao, Simulation der Fachsysteme: die laufenden Container (``haekchen_einrichten.sh``).
 
 Fälle: A mit Häkchen bekommt Mails und Kalender; derselbe zug zweimal → 401; nach der Auffrischung neuer zug; App ohne
-Recht → 403; B ohne Häkchen → nicht verbunden; Lockvogel (zug von A mit sub von B) → 403, danach A gesperrt.
+Recht → 403; B ohne Häkchen → nicht verbunden; Sitzungsende (Schritt 4): Abmelden im Gateway, Abmelden bei Keycloak
+(Event-Listener) und invalid_grant → danach keine Daten, auch nicht mit einem noch unbenutzten zug; Lockvogel (zug von A
+mit sub von B) → 403, danach A gesperrt.
 Aufruf (im Gateway-Ordner): ``uv run --offline python openbao/pruefen_durchlauf.py``. Zeigt keine Passwörter,
 Tokens oder Daten aus dem Fachsystem.
 """
 from __future__ import annotations
 
 import asyncio
+import datetime
 import http.cookiejar
 import http.server
 import importlib.util
@@ -98,7 +101,7 @@ class Gateway:
             key, cookie_secure=False, cookie_name="dl_sid", login_cookie="dl_login", session_seconds=3600,
             idle_seconds=1800, apps=AppsConfig("http://{slug}.apps.test:8080"), registry_url="http://portal.test",
             registry_token_file=ordner / "service-token", portal_upstream="http://portal.test",
-            zug_pubkey=zugang_pruefung.ZUG_OEFFENTLICH)
+            zug_pubkey=zugang_pruefung.ZUG_OEFFENTLICH, zugang_loeschen_url=loeschen_url())
 
         def portal(request: httpx.Request) -> httpx.Response:
             slug = request.url.path.split("/")[3]
@@ -109,9 +112,10 @@ class Gateway:
                 request.headers["x-portal-assertion"])
             return httpx.Response(200, json={})
 
+        self.redis = fakeredis.FakeRedis(decode_responses=True)
         self.registry = RegistryClient(settings.registry_url, settings.registry_token_file,
                                        transport=httpx.MockTransport(portal))
-        self.app = create_app(settings, redis_client=fakeredis.FakeRedis(decode_responses=True),
+        self.app = create_app(settings, redis_client=self.redis,
                               registry_client=self.registry, app_transport=httpx.MockTransport(app),
                               portal_transport=httpx.MockTransport(lambda r: httpx.Response(200)),
                               clock=lambda: time.time() + self.offset)
@@ -122,8 +126,47 @@ class Gateway:
         client.__enter__()
         return client
 
+    def id_token(self, client: TestClient) -> str:
+        return self.redis.hget("hka-gateway:v2:sess:" + client.cookies["dl_sid"], "id_token")
+
+    def abmelden(self, client: TestClient) -> int:
+        """Abmelden im Gateway wie der Dialog im Seitenrahmen; der Weg weiter zu Keycloak wird nicht gegangen."""
+        return client.post("/logout", headers={"origin": testrealm.GATEWAY_URL, "sec-fetch-site": "same-origin"},
+                           ).status_code
+
     def jwks(self, client: TestClient) -> bytes:
         return client.get("/.well-known/jwks.json").content
+
+
+def loeschen_url() -> str:
+    """Zugangsdienst im Netz hka-tresor; der Host erreicht ihn über die Brücke dieses Netzes (nur lokal)."""
+    adresse = subprocess.run(["docker", "inspect", "zugang", "--format",
+                              '{{(index .NetworkSettings.Networks "hka-tresor").IPAddress}}'],
+                             capture_output=True, text=True, check=True).stdout.strip()
+    return f"http://{adresse}:8080/loeschen"
+
+
+def loeschungen(seit: str) -> int:
+    """Wie oft der Zugangsdienst seit ``seit`` „loeschen 204“ geloggt hat (eine Zeile je Meldung, ohne Inhalt)."""
+    logs = subprocess.run(["docker", "logs", "--since", seit, "zugang"], capture_output=True, text=True, check=False)
+    return (logs.stdout + logs.stderr).count("zugang: loeschen 204")
+
+
+def warten_auf(seit: str, anzahl: int, sekunden: float = 5.0) -> int:
+    ende = time.monotonic() + sekunden
+    while (n := loeschungen(seit)) < anzahl and time.monotonic() < ende:
+        time.sleep(0.2)
+    return n
+
+
+def keycloak_abmelden(id_token: str) -> int:
+    """Abmelden direkt bei Keycloak (end_session mit id_token_hint), am Gateway vorbei."""
+    query = urllib.parse.urlencode({"id_token_hint": id_token, "client_id": testrealm.GATEWAY_CLIENT})
+    try:
+        with urllib.request.urlopen(f"{ISSUER}/protocol/openid-connect/logout?{query}", timeout=10) as antwort:
+            return antwort.status
+    except urllib.error.HTTPError as fehler:
+        return fehler.code
 
 
 def anmelden(client: TestClient, user: str, password: str, *, haekchen_an: bool) -> bool:
@@ -233,6 +276,7 @@ def main() -> int:
         ordner = Path(tmp)
         gateway = Gateway(ordner)
         browser_a, browser_b = gateway.browser(), gateway.browser()
+        browsers = [browser_a, browser_b]
         Jwks.inhalt = gateway.jwks(browser_a)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Jwks)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -275,7 +319,48 @@ def main() -> int:
             check("B ohne Häkchen → 404 zugang-not-connected",
                   typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
 
+            # --- Sitzungsende (Schritt 4) ---------------------------------------------------------------------------
+            seit = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             gateway.offset += 31
+            unbenutzt = assertion(gateway, browser_a, "post")      # neuer zug, noch nicht beim Zugangsdienst
+            check("Abmelden im Gateway", gateway.abmelden(browser_a) in (200, 303))
+            check("Gateway meldet loeschen an den Zugangsdienst", warten_auf(seit, 1) == 1)
+            ergebnis = holen(url, unbenutzt, ["mails"])
+            check("nach Abmelden im Gateway keine Daten (unbenutzter zug) → 404",
+                  typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
+
+            browser_b2 = gateway.browser()
+            browsers.append(browser_b2)
+            check("B meldet sich mit Häkchen an", anmelden(browser_b2, "zugang-b", b["password"], haekchen_an=True))
+            check("B bekommt Daten", isinstance(holen(url, assertion(gateway, browser_b2, "post"), ["mails"]), dict))
+            gateway.offset += 31
+            unbenutzt = assertion(gateway, browser_b2, "post")
+            check("Abmelden direkt bei Keycloak", keycloak_abmelden(gateway.id_token(browser_b2)) == 200)
+            check("Keycloak (Event-Listener) meldet loeschen", warten_auf(seit, 2) == 2)
+            ergebnis = holen(url, unbenutzt, ["mails"])
+            check("nach Abmelden bei Keycloak keine Daten → 404",
+                  typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
+
+            browser_a2 = gateway.browser()
+            browsers.append(browser_a2)
+            check("A meldet sich wieder mit Häkchen an", anmelden(browser_a2, "zugang-a", a["password"], haekchen_an=True))
+            gateway.offset += 31
+            unbenutzt = assertion(gateway, browser_a2, "post")
+            kc_sid = jwt.decode(gateway.id_token(browser_a2), options={"verify_signature": False})["sid"]
+            testrealm.kcadm("delete", f"sessions/{kc_sid}", "-r", "zugang-test")   # Admin beendet die Sitzung
+            time.sleep(1)
+            check("Admin-Ende allein meldet nichts (kein LOGOUT-Ereignis)", loeschungen(seit) == 2)
+            gateway.offset += 31
+            check("Auffrischung → invalid_grant → neue Anmeldung nötig",
+                  browser_a2.get("/apps/post/").status_code in (302, 303))
+            check("Gateway meldet loeschen bei invalid_grant", warten_auf(seit, 3) == 3)
+            ergebnis = holen(url, unbenutzt, ["mails"])
+            check("nach invalid_grant keine Daten → 404", typ(ergebnis) == f"404 {errors.NOT_CONNECTED}", typ(ergebnis))
+
+            # --- Lockvogel ------------------------------------------------------------------------------------------
+            browser_a = gateway.browser()
+            browsers.append(browser_a)
+            check("A meldet sich für den Lockvogel neu an", anmelden(browser_a, "zugang-a", a["password"], haekchen_an=True))
             zug_a = jwt.decode(assertion(gateway, browser_a, "post"), options={"verify_signature": False})["zug"]
             sub_b = jwt.decode(assertion(gateway, browser_b, "post"), options={"verify_signature": False})["sub"]
             check("Lockvogel: zug von A mit sub von B → 403", lockvogel(sub_b, zug_a) == 403)
@@ -284,7 +369,7 @@ def main() -> int:
             check("danach ist A gesperrt → 423 zugang-locked", typ(ergebnis) == f"423 {errors.LOCKED}", typ(ergebnis))
         finally:
             server.shutdown()
-            for client in (browser_a, browser_b):
+            for client in browsers:
                 client.__exit__(None, None, None)
             gateway.registry.close()
             subprocess.run(["docker", "rm", "-f", ADAPTER], capture_output=True, check=False)

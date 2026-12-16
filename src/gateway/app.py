@@ -28,7 +28,7 @@ from .oidc import OidcClient, OidcError
 from .redis_sessions import RedisLoginStore, RedisSessionStore
 from .sessions import Session
 from .role_refresh import RefreshingSessionStore
-from .zug import ZugBauer
+from .zug import ZugangEnde, ZugBauer
 from .roles import RoleMapper, load_role_mapper
 from .login_service import LoginService
 from .exceptions import LoginFailedError, LoginRequiredError, NotFoundError, ForbiddenError, UnavailableError
@@ -73,6 +73,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
                           touch_min_interval_seconds=settings.touch_min_interval_seconds, clock=clock),
         oidc, role_mapper, refresh_seconds=settings.roles_refresh_seconds, clock=clock,
         zug=ZugBauer.aus_datei(settings.zug_pubkey, issuer=settings.oidc.issuer) if settings.zug_pubkey else None,
+        zugang_ende=ZugangEnde(settings.zugang_loeschen_url) if settings.zugang_loeschen_url else None,
     )
     login_service = LoginService(oidc, login_store, role_mapper, sessions, settings.oidc.idp_hint)
     issuer = settings.assertion_issuer or settings.public_url + "/"
@@ -449,6 +450,7 @@ def create_app(settings: Settings, *, redis_client=None, oidc_client=None, clock
         elif not session.csrf_matches(csrf):
             raise HTTPException(400, "Invalid CSRF token")
         sessions.delete(session.sid)
+        sessions.ende_melden(session)
         # End the local session even if IdP discovery fails during logout.
         url = oidc.end_session_url(session.id_token)
         page = None

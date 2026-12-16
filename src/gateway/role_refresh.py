@@ -24,7 +24,7 @@ from .oidc import OidcClient, OidcGrantRejected
 from .redis_sessions import RedisSessionStore
 from .roles import RoleMapper
 from .sessions import Session
-from .zug import ZugBauer
+from .zug import ZugangEnde, ZugBauer
 
 # Obergrenze aus HKA-132 (AK1, AK2): Älter dürfen die Rollen in einer Assertion nie sein.
 MAX_ROLE_AGE_SECONDS: Final = 60
@@ -36,7 +36,8 @@ class RefreshingSessionStore:
     """Session-Store, der beim Lesen die Rollen bei Bedarf beim IdP neu liest; sonst wie ``RedisSessionStore``."""
 
     def __init__(self, store: RedisSessionStore, oidc: OidcClient, role_mapper: RoleMapper, *,
-                 refresh_seconds: int, clock: Callable[[], float] = time.time, zug: ZugBauer | None = None) -> None:
+                 refresh_seconds: int, clock: Callable[[], float] = time.time, zug: ZugBauer | None = None,
+                 zugang_ende: ZugangEnde | None = None) -> None:
         """Konstruktor.
 
         :param store: Session-Store in Redis
@@ -45,6 +46,7 @@ class RefreshingSessionStore:
         :param refresh_seconds: Ab diesem Alter werden die Rollen neu gelesen (1 bis ``MAX_ROLE_AGE_SECONDS``)
         :param clock: Uhr, für Tests austauschbar
         :param zug: Baut aus dem Access-Token den ``zug`` für den Zugangsdienst; ``None``: kein ``zug``
+        :param zugang_ende: Meldet das Sitzungsende an den Zugangsdienst; ``None``: keine Meldung
         """
         self._store = store
         self._oidc = oidc
@@ -52,6 +54,7 @@ class RefreshingSessionStore:
         self._refresh = refresh_seconds
         self._clock = clock
         self._zug = zug
+        self._ende = zugang_ende
 
     def create(self, sub: str, name: str, roles: frozenset[str], id_token: str | None = None,
                refresh_token: str | None = None, access_token: str | None = None) -> Session:
@@ -62,6 +65,11 @@ class RefreshingSessionStore:
     def delete(self, sid: str) -> None:
         """Wie :meth:`RedisSessionStore.delete`."""
         self._store.delete(sid)
+
+    def ende_melden(self, session: Session) -> None:
+        """Sitzungsende an den Zugangsdienst melden (Abmelden, ``invalid_grant``); ohne Einstellung nichts."""
+        if self._ende is not None:
+            self._ende.melden(session.sub, session.id_token)
 
     def ping(self) -> bool:
         """Wie :meth:`RedisSessionStore.ping`."""
@@ -119,6 +127,7 @@ class RefreshingSessionStore:
         except OidcGrantRejected as exc:
             logger.info("session_ended reason={}", exc)
             self._store.delete(session.sid)
+            self.ende_melden(session)
             return None
         roles = self._mapper.map_roles(session.sub, tokens.claims)
         zug = self._zug.bauen(tokens.access_token, sub=session.sub) if self._zug else None

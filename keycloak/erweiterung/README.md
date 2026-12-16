@@ -18,6 +18,13 @@ verwenden.“, standardmäßig aus.
 - Fehler (OpenBao weg, Token abgelaufen) brechen die Anmeldung nicht ab; die Person ist dann ohne Zugang angemeldet.
 - Einstellungen: `spi-authenticator-hka-zugang-form-bao-url`, `-empfaenger-url`, `-token-datei` (lokale Standards).
 
+Dritter Teil (Sitzungsende): Event-Listener `hka-zugang-ende`. Beim Ereignis `LOGOUT` schickt er `sub` und `sid`
+an den Zugangsdienst (`POST /loeschen`, nur in `hka-tresor`), im Hintergrund; das Abmelden wartet nicht darauf.
+- Nur im Test-Realm eingetragen (`eventsListeners`, `openbao/testrealm.py`), nie in `hka`.
+- Sitzungen, die ein Admin beendet oder die ablaufen, lösen kein `LOGOUT` aus. Dafür meldet das Gateway das Ende
+  selbst, wenn Keycloak die Auffrischung mit `invalid_grant` ablehnt (`GW_ZUGANG_LOESCHEN_URL`), und beim Abmelden.
+- Logs nennen nie Person oder Sitzung. Einstellung: `spi-events-listener-hka-zugang-ende-loeschen-url`.
+
 Einrichten und prüfen: `openbao/haekchen_einrichten.sh`, dann `python3 openbao/pruefen_haekchen.py` und
 `python3 openbao/pruefen_netze.py`.
 

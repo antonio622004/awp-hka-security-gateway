@@ -99,6 +99,7 @@ class Settings:
     queue_seconds: float = 2.0
     adapter_url: str | None = None
     zug_pubkey: Path | None = None  # öffentlicher Schlüssel des Zugangsdienstes (Branch zugang-lokal)
+    zugang_loeschen_url: str | None = None  # Sitzungsende an den Zugangsdienst, z. B. http://zugang:8080/loeschen
 
     def __post_init__(self):
         if self.lang_cookie is None:
@@ -219,4 +220,5 @@ class Settings:
             adapter_url=os.environ.get("GW_ADAPTER_URL"),
             registry_token_file=optional_path("GW_REGISTRY_SERVICE_TOKEN_FILE"),
             zug_pubkey=optional_path("GW_ZUG_PUBKEY_FILE"),
+            zugang_loeschen_url=os.environ.get("GW_ZUGANG_LOESCHEN_URL") or None,
         )

@@ -13,10 +13,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
+import httpx
 import jwt
+from loguru import logger
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -77,3 +81,49 @@ class ZugBauer:
         sealed = AESGCM(cek).encrypt(iv, access_token.encode("ascii"), kopf.encode("ascii"))
         return ".".join((kopf, _b64e(self._key.encrypt(cek, _OAEP)), _b64e(iv), _b64e(sealed[:-16]),
                          _b64e(sealed[-16:])))
+
+
+_SID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
+ENDE_TIMEOUT: Final = httpx.Timeout(2.0, connect=1.0)
+
+
+class ZugangEnde:
+    """Meldet das Sitzungsende an den Zugangsdienst (``POST /loeschen`` mit ``sub`` und ``sid``, Netz ``hka-tresor``).
+
+    Aufruf beim Abmelden im Gateway und wenn der IdP die Auffrischung ablehnt (``invalid_grant``). ``sid`` ist die
+    Sitzung bei Keycloak aus dem gespeicherten ID-Token. Scheitert die Meldung, geht das Abmelden trotzdem weiter;
+    der Zugangsdienst löscht den Eintrag spätestens nach seiner Ablaufzeit. Logs nennen nie Person oder Sitzung.
+    """
+
+    def __init__(self, url: str, http: httpx.Client | None = None) -> None:
+        teile = urlsplit(url)
+        if teile.scheme not in ("http", "https") or not teile.hostname or teile.query or teile.fragment:
+            raise ValueError("GW_ZUGANG_LOESCHEN_URL must be an http(s) URL without query")
+        self._url = url
+        self._http = http or httpx.Client(timeout=ENDE_TIMEOUT, follow_redirects=False, trust_env=False)
+
+    @staticmethod
+    def sid(id_token: str | None) -> str | None:
+        """``sid`` aus dem ID-Token (schon beim Login und Refresh geprüft) oder ``None``."""
+        if not id_token:
+            return None
+        try:
+            sid = jwt.decode(id_token, options={"verify_signature": False}).get("sid")
+        except jwt.PyJWTError:
+            return None
+        return sid if isinstance(sid, str) and _SID.fullmatch(sid) else None
+
+    def melden(self, sub: str, id_token: str | None) -> bool:
+        """``loeschen`` senden. ``True`` bei 204; nie eine Ausnahme."""
+        sid = self.sid(id_token)
+        if sid is None or not sub:
+            return False
+        try:
+            antwort = self._http.post(self._url, json={"sub": sub, "sid": sid})
+        except httpx.HTTPError as exc:
+            logger.warning("zugang_ende failed error={}", type(exc).__name__)
+            return False
+        if antwort.status_code != 204:
+            logger.warning("zugang_ende status={}", antwort.status_code)
+            return False
+        return True
