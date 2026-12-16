@@ -1,0 +1,11 @@
+# Erlaubte Ziele nach außen: <docker-netz> <host> <port>. Alles andere aus diesen Netzen wird verworfen.
+# Kopie als ausgang.conf (nicht im Repo), Platzhalter ersetzen, dann betrieb/ausgang_regeln.py ausgang.conf.
+
+# Adapter (Netz bwsync-egress; der Name hat das Compose-Präfix, z. B. hka-local_bwsync-egress):
+# nur bwSync&Share und Raumzeit (Werte wie BWSYNC_WEBDAV_URL und RAUMZEIT_BASE_URL im Adapter-compose.yml)
+hka-local_bwsync-egress  bwsyncandshare.kit.edu  443
+hka-local_bwsync-egress  raumzeit.hka-iwi.de     443
+
+# Zugangsdienst (Netz zugang-raus, erst mit echtem Exchange/ILIAS): nur EWS und ILIAS
+# zugang-raus  <EWS_HOST>    443
+# zugang-raus  <ILIAS_HOST>  443
